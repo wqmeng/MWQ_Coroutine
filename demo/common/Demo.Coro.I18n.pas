@@ -25,6 +25,7 @@ implementation
 uses
   SysUtils,
   {$IFDEF FPC}
+  Classes,
   gettext
   {$ELSE}
   gnugettext
@@ -56,6 +57,9 @@ end;
 function SetDemoLocale(const ALocale, ABaseDir: string): Boolean;
 var
   LMoPath: string;
+  {$IFDEF FPC}
+  LStream: TFileStream;
+  {$ENDIF}
 begin
   Result := False;
   GCurrentLocale := ALocale;
@@ -71,8 +75,14 @@ begin
     'locale' + PathDelim + ALocale + PathDelim + 'LC_MESSAGES' + PathDelim + 'default.mo';
   if FileExists(LMoPath) then
   begin
-    GMoFile := TMOFile.Create(LMoPath);
-    Result := True;
+    // Open with fmShareDenyNone so Lazarus and Delphi demos can share default.mo simultaneously.
+    LStream := TFileStream.Create(LMoPath, fmOpenRead or fmShareDenyNone);
+    try
+      GMoFile := TMOFile.Create(LStream);
+      Result := True;
+    finally
+      LStream.Free;
+    end;
   end;
   {$ELSE}
   if (ALocale = '') or SameText(ALocale, 'en') then

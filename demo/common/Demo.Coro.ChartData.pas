@@ -63,7 +63,7 @@ begin
   if LCount = 0 then
     Exit;
 
-  LLabelW := 215.0;
+  LLabelW := 250.0;
   if LLabelW > AWidth * 0.42 then
     LLabelW := AWidth * 0.42;
   LPlotLeft := LLabelW + 10.0;
@@ -71,13 +71,13 @@ begin
   if LPlotW < 40.0 then
     LPlotW := 40.0;
 
-  LTopMargin := 30.0;
-  LRowH := (AHeight - LTopMargin - 12.0) / LCount;
-  if LRowH < 18.0 then
-    LRowH := 18.0;
-  LBarH := (LRowH - 6.0) * 0.5;
-  if LBarH < 4.0 then
-    LBarH := 4.0;
+  LTopMargin := 28.0;
+  LRowH := (AHeight - LTopMargin - 8.0) / LCount;
+  if LRowH < 14.0 then
+    LRowH := 14.0;
+  LBarH := (LRowH - 5.0) * 0.5;
+  if LBarH < 3.0 then
+    LBarH := 3.0;
 
   for I := 0 to LCount - 1 do
   begin

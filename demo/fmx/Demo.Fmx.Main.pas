@@ -225,13 +225,17 @@ end;
 
 procedure TfrmCoroStressFmx.BuildUi;
 const
-  COL_WIDTHS: array[0..6] of Single = (250, 130, 130, 95, 135, 135, 100);
+  COL_WIDTHS: array[0..6] of Single = (295, 130, 130, 95, 135, 135, 100);
 var
   I: Integer;
   LCol: TStringColumn;
 begin
-  Width := 1120;
-  Height := 720;
+  Width := 1280;
+  Height := 900;
+  if (Screen <> nil) and (Screen.WorkAreaHeight > 600) and (Height > Round(Screen.WorkAreaHeight) - 24) then
+    Height := Round(Screen.WorkAreaHeight) - 24;
+  if (Screen <> nil) and (Screen.WorkAreaWidth > 800) and (Width > Round(Screen.WorkAreaWidth) - 24) then
+    Width := Round(Screen.WorkAreaWidth) - 24;
   Position := TFormPosition.ScreenCenter;
 
   FpnlTop := TLayout.Create(Self);
@@ -266,16 +270,17 @@ begin
 
   FlblStatus := TLabel.Create(Self);
   FlblStatus.Parent := FpnlTop;
-  FlblStatus.SetBounds(540, 14, 200, 20);
+  FlblStatus.SetBounds(540, 14, 220, 20);
 
   FlblHeartbeat := TLabel.Create(Self);
   FlblHeartbeat.Parent := FpnlTop;
-  FlblHeartbeat.SetBounds(748, 14, 362, 20);
+  FlblHeartbeat.SetBounds(770, 14, 480, 20);
 
   FGrid := TStringGrid.Create(Self);
   FGrid.Parent := Self;
+  FGrid.Position.Y := 1000;
   FGrid.Align := TAlignLayout.Top;
-  FGrid.Height := 270;
+  FGrid.Height := 370;
   FGrid.ReadOnly := True;
   FGrid.Options := FGrid.Options + [TGridOption.RowSelect, TGridOption.ColLines, TGridOption.RowLines];
   for I := 0 to 6 do

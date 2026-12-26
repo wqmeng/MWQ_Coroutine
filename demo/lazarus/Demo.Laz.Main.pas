@@ -244,13 +244,18 @@ procedure TfrmCoroStressLaz.BuildUi;
 var
   I: Integer;
 begin
-  Width := 1120;
-  Height := 720;
+  Width := 1280;
+  Height := 900;
+  if (Screen <> nil) and (Screen.WorkAreaHeight > 600) and (Height > Screen.WorkAreaHeight - 24) then
+    Height := Screen.WorkAreaHeight - 24;
+  if (Screen <> nil) and (Screen.WorkAreaWidth > 800) and (Width > Screen.WorkAreaWidth - 24) then
+    Width := Screen.WorkAreaWidth - 24;
   Position := poScreenCenter;
 
   FpnlTop := TPanel.Create(Self);
   FpnlTop.Parent := Self;
   FpnlTop.Align := alTop;
+  FpnlTop.Top := 0;
   FpnlTop.Height := 48;
   FpnlTop.BevelOuter := bvNone;
 
@@ -282,23 +287,24 @@ begin
 
   FlblStatus := TLabel.Create(Self);
   FlblStatus.Parent := FpnlTop;
-  FlblStatus.SetBounds(540, 16, 200, 20);
+  FlblStatus.SetBounds(540, 16, 220, 20);
 
   FlblHeartbeat := TLabel.Create(Self);
   FlblHeartbeat.Parent := FpnlTop;
-  FlblHeartbeat.SetBounds(748, 16, 362, 20);
+  FlblHeartbeat.SetBounds(770, 16, 480, 20);
 
   FList := TListView.Create(Self);
   FList.Parent := Self;
+  FList.Top := 1000;
   FList.Align := alTop;
-  FList.Height := 270;
+  FList.Height := 370;
   FList.ViewStyle := vsReport;
   FList.RowSelect := True;
   FList.GridLines := True;
   FList.ReadOnly := True;
   for I := 0 to 6 do
     FList.Columns.Add;
-  FList.Columns[0].Width := 250;
+  FList.Columns[0].Width := 295;
   FList.Columns[1].Width := 130;
   FList.Columns[2].Width := 130;
   FList.Columns[3].Width := 95;
