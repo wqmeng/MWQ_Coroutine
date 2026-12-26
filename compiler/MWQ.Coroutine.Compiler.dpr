@@ -2,13 +2,18 @@
 
 {$IFDEF FPC}
   {$mode delphi}{$H+}
+{$ELSE}
+  {$APPTYPE CONSOLE}
 {$ENDIF}
 
 uses
   SysUtils,
   Classes,
   MWQ.Coro.Diag,
-  MWQ.Coro.Frontend;
+  MWQ.Coro.Lexer,
+  MWQ.Coro.Ast,
+  MWQ.Coro.Frontend,
+  MWQ.Coro.Emit;
 
 procedure PrintUsage;
 begin
@@ -23,6 +28,7 @@ var
   LDefines: TStringList;
   LDiags: TCoroDiagList;
   LUnit: TCoroParsedUnit;
+  LOpts: TCoroEmitOptions;
 begin
   LInput := '';
   LOutput := '';
@@ -107,13 +113,19 @@ begin
       Exit(0);
     end;
 
-    // Emission is implemented in the next step (M6 Step 3).
-    if LEmitLine or (LMap <> '') then
-      ;
-    LDiags.AddError(LOutput, 1, 1, 'CORO099',
-      'Code emission is not enabled yet; pass --check to validate.');
-    LDiags.DumpToStdOut;
-    Exit(3);
+    LOpts.InputFile := LInput;
+    LOpts.OutputFile := LOutput;
+    LOpts.MapFile := LMap;
+    LOpts.EmitLineDirective := LEmitLine;
+    if not EmitCoroUnit(LUnit, LOpts, LDiags) then
+    begin
+      LDiags.DumpToStdOut;
+      Exit(1);
+    end;
+
+    WriteLn(Format('EMITTED %s -> %s (%d coroutine(s))',
+      [LInput, LOutput, Length(LUnit.Routines)]));
+    Exit(0);
   finally
     LUnit.Free;
     LDiags.Free;
