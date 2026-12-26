@@ -2,33 +2,79 @@
 
 [Chinese supplement](README_CN.md)
 
-MWQ_Coroutine is a general-purpose stackless coroutine library for Delphi and Free Pascal, including Lazarus.
+MWQ_Coroutine is a general-purpose stackless coroutine library and optional Pascal source-to-source translator for Delphi and Free Pascal (including Lazarus).
 
 ## Design goals
 
-- Share one Object Pascal core that suspends and resumes coroutines through explicit state machines.
-- Drive each scheduler from a single thread and support both real and simulated clocks.
-- Keep the core dependent only on the compiler's runtime library. Applications can choose optional adapters for thread pools, networking, files, and databases.
+- Share one pure-RTL Object Pascal core (`src/`) that suspends and resumes coroutines through explicit state machines with zero heap churn on steady-state scheduling.
+- Drive each scheduler from a single owner thread and support both real-time and simulated clocks.
+- Keep optional integrations isolated in `adapters/` (thread pool, native cross-platform SQLite3, Windows IOCP) without coupling the core to UI, networking, or database frameworks.
+- Provide an optional, zero-dependency Pascal translator (`compiler/MWQ.Coroutine.Compiler.dpr`) that lowers linear `{ @coroutine }` `.coro.pas` files into identical Phase 1 state machines with exact `(line,col)` diagnostics and SourceMaps.
+
+## Repository layout
+
+| Directory | Contents |
+|---|---|
+| `src/` | Pure cross-Delphi/FPC stackless runtime core (`Types`, `Core`, `Pool`, `Clock`, `Timer`, `Scheduler`, `Event`, `Future`, `Cancel`, `Inbox`, `Request`, `Stats`). |
+| `adapters/` | Optional integrations: `MWQ.Coroutine.ThreadPool.pas` (Delphi), `MWQ.Coroutine.SqliteNative.pas` (cross-platform `sqlite3.dll` / `libsqlite3.so`), `MWQ.Coroutine.IOCP.pas` (Windows). |
+| `compiler/` | Standalone cross-Delphi/FPC source translator (`MWQ.Coroutine.Compiler.dpr`) and compiler test suite (`compiler/tests/`). |
+| `tests/` | Shared runtime tests (`CoroTests.dpr`), microbenchmarks (`CoroBench.dpr`), isolated I/O acceptance (`CoroIoTests.dpr`), and Delphi integration (`tests/delphi/CoroDelphiTests.dpr`). |
+| `demo/` | Three-framework GUI stress & Traditional-vs-Coroutine comparison demos: Delphi VCL, Delphi FMX, and Lazarus LCL, sharing `demo/common/` and GnuGetText `demo/locale/`. |
+| `docs/` | Authoritative [implementation plan](docs/MWQ_COROUTINE_IMPLEMENTATION_PLAN.md) and [source translator usage guide](docs/MWQ_COROUTINE_COMPILER_GUIDE.md). |
+
+## Quick start
+
+### 1. Run core runtime tests (Phase 1)
+
+```powershell
+# Delphi Win32 / Win64
+dcc32 -B -NSSystem "-Usrc;tests\common" -N0out\dcc32 -Eout\dcc32 tests\CoroTests.dpr
+out\dcc32\CoroTests.exe
+
+dcc64 -B -NSSystem "-Usrc;tests\common" -N0out\dcc64 -Eout\dcc64 tests\CoroTests.dpr
+out\dcc64\CoroTests.exe
+
+# FPC 3.2.2 Win32 with HeapTrc leak checking
+fpc -B -Mdelphi -gh -Fusrc -Futests\common -FUout\fpc -FEout\fpc tests\CoroTests.dpr
+out\fpc\CoroTests.exe
+```
+
+### 2. Use the Phase 2 source translator (`MWQ.Coroutine.Compiler.exe`)
+
+See the full [Source Translator Usage Guide](docs/MWQ_COROUTINE_COMPILER_GUIDE.md) for syntax rules, diagnostic codes (`CORO000`–`CORO014`), and Delphi/Lazarus pre-build hooks.
+
+```powershell
+# Build the translator (DCC32, DCC64, or FPC 3.2.2)
+dcc64 -B -NSSystem -Ucompiler -N0out\comp -Eout\comp compiler\MWQ.Coroutine.Compiler.dpr
+
+# Translate a .coro.pas template into a standard .pas unit + SourceMap
+out\comp\MWQ.Coroutine.Compiler.exe -i compiler\tests\sample_loop_finally.coro.pas -o out\gen\Gen.Coro.Sample.pas -m out\gen\Gen.Coro.Sample.map --emit-line
+
+# For FPC / Lazarus targets, pass -dFPC
+out\comp\MWQ.Coroutine.Compiler.exe -i compiler\tests\sample_loop_finally.coro.pas -o out\gen\Gen.Coro.Sample.pas -m out\gen\Gen.Coro.Sample.map -dFPC
+```
+
+### 3. Run the GUI comparison demos
+
+- **Delphi VCL:** build `demo/vcl/CoroStressVcl.dpr` (optional Win64 defines: `-dUSE_ZSQLITE`, `-dUSE_NESLIB_JSON`, `-dUSE_CROSSSOCKET`).
+- **Delphi FMX:** build `demo/fmx/CoroStressFmx.dpr` (same optional Win64 defines).
+- **Lazarus 4.8 LCL:** open and build `demo/lazarus/CoroStressLaz.lpi`.
+- Headless CLI verification flags supported by all three GUI demos: `--locale=en|zh_CN`, `--run-all-and-exit`, `--out=<report.txt>`, `--sqlite=<path\to\sqlite3.dll>`.
 
 ## Current milestones
 
-- **`v1.0.0-runtime-core`:** Phase 1 pure cross-Delphi/FPC stackless coroutine runtime core (`43/43` shared tests passing on DCC32 37.0, DCC64 37.0, and FPC 3.2.2 Win32; warning-free; FPC HeapTrc 0 unfreed blocks).
-- **`v1.1.0-io-acceptance`:** Isolated async and common-library integration acceptance tests verified inside `MWQ_Coroutine` without modifying external repositories:
-  - `CoroIoTests.dpr`: File streams, Windows IOCP & named-pipe `CancelIoEx`, localhost HTTP (`THTTPClient` sync/`BeginGet` & `TFPHTTPClient`), and SQLite WAL (FireDAC & FPC SQLDB) — DCC32 `8/8`, DCC64 `8/8`, FPC 3.2.2 Win32 `7/7` (0 unfreed blocks on HeapTrc).
-  - `CoroDelphiTests.dpr`: Read-only `MWQ.ThreadPool` adapter (`adapters/MWQ.Coroutine.ThreadPool.pas`, including additive opt-in `SubmitOrdered` per-key FIFO queue) and `CrossSocket` loopback echo — DCC32 `8/8`, DCC64 `8/8`.
+- **`v1.0.0-runtime-core`:** Phase 1 pure cross-Delphi/FPC stackless coroutine runtime core (`43/43` shared tests passing on DCC32 37.0, DCC64 37.0, and FPC 3.2.2 Win32; warning-free; FPC HeapTrc `0` unfreed blocks).
+- **`v1.1.0-io-acceptance`:** Isolated async and common-library integration acceptance tests verified inside `MWQ_Coroutine` without modifying external repositories (`CoroIoTests.dpr`: DCC32 `8/8`, DCC64 `8/8`, FPC 3.2.2 Win32 `7/7`; `CoroDelphiTests.dpr`: DCC32 `8/8`, DCC64 `8/8`).
 - **`v1.1.1-runtime-ordered`:** Added opt-in `SubmitOrdered` per-key FIFO queue in `adapters/MWQ.Coroutine.ThreadPool.pas` without modifying `MWQ_ThreadPool`.
-- **`v1.2.0-gui-stress-demos`:** Added 3 GUI stress & Traditional-vs-Coroutine comparison demos sharing one 10-scenario engine (`demo/common/`) and GnuGetText `en`/`zh_CN` catalogs (`demo/locale/`):
-  - **Delphi VCL** (`demo/vcl/CoroStressVcl.dpr`, `Vcl.Skia` SVG, `WM_CORO_WAKE` PostMessage): DCC32 `10/10`, DCC64 `10/10`.
-  - **Delphi FMX** (`demo/fmx/CoroStressFmx.dpr`, `FMX.Skia` SVG, timer+atomic wake): DCC32 `10/10`, DCC64 `10/10`.
-  - **Lazarus 4.8 LCL** (`demo/lazarus/CoroStressLaz.lpi`, vector SVG preview, `QueueAsyncCall` wake): FPC 3.2.2 x86_64-win64 `10/10`.
-- **GUI demo pool & chart fix (`v1.2.1-gui-stress-demos`):** Replaced per-scenario `TThread` creation and `Sleep(1)` polling with a persistent 4-worker ring-buffer pool and `TEvent` wakeup, tuned CPU workloads, caught `InitDemoSqliteDb` errors cleanly, and fixed chart label overlap, FMX `Canvas.Clear` wiping `FpnlSvg`, and separated Trad vs Coro max UI stall display. All 5 targets passed `10/10` (`Failed=0`).
-- **Optional `ZSqlitePool` comparison scenario (`-dUSE_ZSQLITE`, Win64):** Added `dsSqlitePooled` (reused connection + prepared query) and optional `dsZSqlite` (`zbar.db.sqlite.pas` + `TZSqlitePool`, read-only reference to `D:\rad\zbar.async`) alongside FireDAC `dsSqlite` without touching `src/` or external repos. Isolated gains at 480 ops: connection reuse cut FireDAC Coro from `3945 ms` → `312 ms` (**12.7x**), and native `sqlite3.dll` cut further to `31.5 ms` (**9.9x–13.5x** faster than reused FireDAC). All 5 targets passed (`VCL64`/`FMX64` `12/12`, `VCL32`/`FMX32`/`LAZ64` `11/11`, `Failed=0`).
-- **Deferred:** M4 TradeHub host pilot is deferred to keep TradeHub, `MWQ_StockPack`, and `MWQ_ThreadPool` untouched and stable.
-- **Cross-platform native SQLite adapter (`v1.3.0-sqlite-native`):** Added zero-dependency `adapters/MWQ.Coroutine.SqliteNative.pas` (`TCoroSqliteConn`, `TCoroSqliteStmt` with `Reset` reuse, `TCoroSqlitePool`) dynamically loading `sqlite3.dll` (Windows) or `libsqlite3.so`/`libsqlite3.dylib` (POSIX/Android) via `cdecl` C ABI across Delphi and FPC/Lazarus. Wired `dsSqliteNative` into all 5 GUI demos without touching `src/`: at 480 WAL write+read ops, `MWQ Native sqlite3` ran in **`6.13 / 10.03 ms`** on Delphi Win64 (**138x / 334x** faster than per-op FireDAC; **3.9x** faster than `ZSqlitePool`) and **`4.00 / 12.00 ms`** on FPC/Lazarus Win64.
-- **JSON comparison (`dsJsonFast` + optional `-dUSE_NESLIB_JSON`):** Added zero-alloc UTF-8 stack-buffer + pointer-scan JSON across all 5 targets and optional `Neslib.Json` (`D:\rad\Neslib.Json;D:\rad\Neslib`). At 61,440 round-trips on Win64: `System.JSON` `190.86 / 210.20 ms` → `Neslib.Json` DOM `98.49 / 113.38 ms` → Zero-Alloc UTF-8 Pointer **`1.65 / 1.34 ms`** (**157x** faster Coro, `1.23x` scaling). All 5 GUI targets passed `Failed=0`.
-- **Windows IOCP adapter & full Phase 1 GUI demo (`v1.4.0-phase1-complete`):** Added optional `adapters/MWQ.Coroutine.IOCP.pas` (`TCoroIocpEngine` with `GetQueuedCompletionStatusEx` batching, pooled `TCoroIocpOp`, and `CancelIoEx`; `src/` untouched) plus `dsIocpFile`, `dsIocpUnbuffered` (`FILE_FLAG_NO_BUFFERING` + `VirtualAlloc` 32 MiB random 4 KiB reads), `dsIocpPipes`, `dsTimerCancel`, and optional `dsCrossSocketTcp` (`-dUSE_CROSSSOCKET`, 64 concurrent TCP × 16 echoes) across all 5 GUI targets (`VCL32`/`FMX32`/`LAZ64` `17/17`; `VCL64`/`FMX64` with all optional flags `20/20`; all `Failed=0`). `IOCP Named Pipes (64 Concurrent)` ran **`983–993 ms` → `14.0–17.2 ms` (`57.8x–70.4x`)** on 1 IOCP thread; `CrossSocket IOCP TCP` ran **`26.07 → 12.07 ms` (`2.16x`)** on FMX64.
-- **Status:** Phase 1 complete and paused at `v1.4.0-phase1-complete` awaiting go-ahead for Phase 2 (M6 Pascal source translator).
+- **`v1.2.0-gui-stress-demos` & `v1.2.1-gui-stress-demos`:** Added 3 GUI stress & Traditional-vs-Coroutine comparison demos (VCL, FMX, Lazarus LCL) with persistent 4-worker ring-buffer pool, `TEvent` wake, SVG preview, live charts, and GnuGetText `en`/`zh_CN` catalogs.
+- **`v1.3.0-sqlite-native`:** Added zero-dependency cross-platform `adapters/MWQ.Coroutine.SqliteNative.pas` (`TCoroSqliteConn`, `TCoroSqliteStmt` with `Reset` reuse, `TCoroSqlitePool`, Windows `sqlite3.dll` & POSIX/Android `libsqlite3.so`). At 480 WAL ops: `6.13 / 10.03 ms` on Delphi Win64 (138x/334x faster than per-op FireDAC) and `4.00 / 12.00 ms` on FPC/Lazarus Win64.
+- **`v1.4.0-phase1-complete` & `v1.4.1-phase1-demo-verified`:** Added optional Windows `adapters/MWQ.Coroutine.IOCP.pas` (`GetQueuedCompletionStatusEx` batching, pooled `TCoroIocpOp`, `CancelIoEx`), zero-alloc UTF-8 pointer JSON (`dsJsonFast`, 157x faster Coro vs `System.JSON`), unbuffered disk IOCP, named-pipe IOCP (`57.8x–72.4x` on 1 thread), optional `CrossSocket` TCP IOCP (`2.16x` on FMX64), 1280×900 layout fit, and FPC `fmShareDenyNone` `default.mo` sharing fix (`VCL32`/`FMX32`/`LAZ64` `17/17`; `VCL64`/`FMX64` full flags `20/20`; all `Failed=0`).
+- **`v2.0.0-m6-compiler-mvp`:** Phase 2 (M6) standalone cross-Delphi/FPC source translator MVP (`compiler/MWQ.Coroutine.Compiler.dpr`) with pure zero-dependency lexer/preprocessor/AST parser, exact `(line,col)` diagnostics (`CORO000`–`CORO010`), `@generated-by` overwrite guard, nested LIFO `try..finally` cleanup, `// @src` annotations, `--emit-line`, and `-m` SourceMap. Verified warning-free and leak-free with exact reference equivalence across DCC32, DCC64, and FPC 3.2.2 `-gh`.
+- **`v2.1.0-m6-control-flow`:** Added full state-machine lowering for `case` (single/comma/`a..b` range/else), `for..to`/`for..downto` (single-evaluated typed `_ForEnd` fields + overflow-safe `Inc`/`Dec`), `repeat..until`, `Break`, `Continue`, and `Exit` with LIFO `try..finally` unwinding and loop re-entry `CleanupDone` reset, plus `CORO013`/`CORO014` diagnostics (7 control-flow tests + 5 regressions + 9 negative checks passing warning-free with `0` HeapTrc leaks on DCC32, DCC64, and FPC 3.2.2).
+- **Deferred:** M4 TradeHub host pilot remains deferred to keep TradeHub, `MWQ_StockPack`, and `MWQ_ThreadPool` untouched and stable.
 
-## Development plan and progress
+## Documentation
 
-The [implementation plan](docs/MWQ_COROUTINE_IMPLEMENTATION_PLAN.md) guides development. This repository tracks milestone tasks, acceptance results, and revisions to the plan.
+- [Implementation plan and verification log](docs/MWQ_COROUTINE_IMPLEMENTATION_PLAN.md)
+- [Source translator usage guide (M6)](docs/MWQ_COROUTINE_COMPILER_GUIDE.md)
+- [Project conventions](AGENTS.md)
