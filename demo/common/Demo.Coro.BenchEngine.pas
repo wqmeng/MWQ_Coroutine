@@ -1,0 +1,892 @@
+﻿unit Demo.Coro.BenchEngine;
+
+{$IFDEF FPC}
+  {$mode delphi}{$H+}
+{$ENDIF}
+
+interface
+
+uses
+  Demo.Coro.Types;
+
+type
+  /// <summary>Optional UI heartbeat callback invoked between coroutine polls.</summary>
+  TDemoUiPumpProc = procedure(AUserData: Pointer);
+
+/// <summary>Executes one scenario in either Traditional or Coroutine mode.</summary>
+function RunDemoScenario(AScenario: TDemoScenarioId; AMode: TDemoMode;
+  const AConfig: TDemoRunConfig; AOnPump: TDemoUiPumpProc = nil;
+  AUserData: Pointer = nil): TDemoBenchResult;
+
+/// <summary>Runs both Traditional and Coroutine modes for one scenario.</summary>
+function RunDemoPair(AScenario: TDemoScenarioId; const AConfig: TDemoRunConfig;
+  AOnPump: TDemoUiPumpProc = nil; AUserData: Pointer = nil): TDemoScenarioPair;
+
+/// <summary>Initializes default demo configuration pointing at ATempDir and matching sqlite3.dll.</summary>
+function MakeDefaultDemoConfig(const ATempDir, ASqliteDllPath: string;
+  AServerPort: Word): TDemoRunConfig;
+
+implementation
+
+uses
+  SysUtils,
+  Classes,
+  SyncObjs,
+  {$IFDEF MSWINDOWS}
+  Windows,
+  {$ENDIF}
+  {$IFDEF FPC}
+  ZStream,
+  fpjson,
+  jsonparser,
+  fphttpclient,
+  sqlite3dyn,
+  sqlite3conn,
+  sqldb,
+  db,
+  {$ELSE}
+  System.ZLib,
+  System.JSON,
+  System.Net.HttpClient,
+  FireDAC.Stan.Intf,
+  FireDAC.Stan.Option,
+  FireDAC.Stan.Error,
+  FireDAC.Stan.Def,
+  FireDAC.Stan.Pool,
+  FireDAC.Stan.Async,
+  FireDAC.Stan.Param,
+  FireDAC.DApt,
+  FireDAC.Phys,
+  FireDAC.Phys.SQLite,
+  FireDAC.Phys.SQLiteDef,
+  FireDAC.Comp.Client,
+  {$ENDIF}
+  MWQ.Coroutine.Types,
+  MWQ.Coroutine.Core,
+  MWQ.Coroutine.Pool,
+  MWQ.Coroutine.Scheduler,
+  MWQ.Coroutine.Future,
+  MWQ.Coroutine.Request,
+  Demo.Coro.Crypto,
+  Demo.Coro.SvgData,
+  Demo.Coro.HttpServer;
+
+type
+  PWorkUnit = ^TWorkUnit;
+  TWorkUnit = record
+    Scenario: TDemoScenarioId;
+    Index: Integer;
+    TempDir: string;
+    ServerPort: Word;
+    DbPath: string;
+    Ok: Boolean;
+    ErrorMsg: string;
+    SvgXml: string;
+    SumOut: Int64;
+    Token: TCoroWaitToken;
+    Future: TCoroFuture;
+  end;
+
+  TWorkUnitPtrArray = array of PWorkUnit;
+
+  TCoroWorker = class(TThread)
+  private
+    FUnits: TWorkUnitPtrArray;
+    FStartIdx: Integer;
+    FCount: Integer;
+    FEndpoint: TCoroPostEndpoint;
+  protected
+    procedure Execute; override;
+  public
+    constructor Create(const AUnits: TWorkUnitPtrArray; AStartIdx, ACount: Integer;
+      AEndpoint: TCoroPostEndpoint);
+  end;
+
+  TDemoFrame = record
+    Scheduler: TCoroScheduler;
+    Step: Integer;
+    WakeCount: Integer;
+    Token: TCoroWaitToken;
+  end;
+  PDemoFrame = ^TDemoFrame;
+
+var
+  GQpcFreq: Int64;
+  GSqliteWriteLock: SyncObjs.TCriticalSection;
+
+function NowMsDouble: Double;
+{$IFDEF MSWINDOWS}
+var
+  LCounter: Int64;
+begin
+  if GQpcFreq = 0 then
+    QueryPerformanceFrequency(GQpcFreq);
+  if QueryPerformanceCounter(LCounter) and (GQpcFreq > 0) then
+    Result := (LCounter * 1000.0) / GQpcFreq
+  else
+    Result := 0;
+end;
+{$ELSE}
+begin
+  Result := 0;
+end;
+{$ENDIF}
+
+function MakeDefaultDemoConfig(const ATempDir, ASqliteDllPath: string;
+  AServerPort: Word): TDemoRunConfig;
+begin
+  Result.TempDir := ATempDir;
+  Result.SqliteDllPath := ASqliteDllPath;
+  Result.ScaleFactor := 1;
+  Result.WorkerCount := 4;
+  Result.ServerPort := AServerPort;
+end;
+
+function ScenarioUnitCount(AScenario: TDemoScenarioId; AScale: Integer): Integer;
+begin
+  if AScale < 1 then
+    AScale := 1;
+  case AScenario of
+    dsFileIo: Result := 16 * AScale;
+    dsStream: Result := 48 * AScale;
+    dsJson: Result := 240 * AScale;
+    dsSvg: Result := 80 * AScale;
+    dsZlib: Result := 48 * AScale;
+    dsCrypto: Result := 48 * AScale;
+    dsSqlite: Result := 12 * AScale;
+    dsHttpGetPost: Result := 16 * AScale;
+    dsWebSocket: Result := 16 * AScale;
+    dsProducerConsumer: Result := 64 * AScale;
+  else
+    Result := 16 * AScale;
+  end;
+end;
+
+function DemoWaitResume(AFrame: Pointer; ACtx: PCoroContext): TCoroStep;
+var
+  LFrame: PDemoFrame;
+begin
+  LFrame := PDemoFrame(AFrame);
+  Inc(LFrame^.Step);
+  if LFrame^.Step = 1 then
+  begin
+    LFrame^.Scheduler.BeginWait(ACtx^.Handle, LFrame^.Token);
+    Result := crSuspended;
+  end
+  else
+  begin
+    Inc(LFrame^.WakeCount);
+    Result := crCompleted;
+  end;
+end;
+
+procedure ExecuteFileIoUnit(AUnit: PWorkUnit);
+const
+  DATA_LEN = 32768;
+var
+  LPath: string;
+  LStream: TFileStream;
+  LWriteBuf, LReadBuf: array of Byte;
+  I: Integer;
+begin
+  LPath := IncludeTrailingPathDelimiter(AUnit^.TempDir) +
+    Format('demo_file_%d.bin', [AUnit^.Index]);
+  SetLength(LWriteBuf, DATA_LEN);
+  SetLength(LReadBuf, DATA_LEN);
+  for I := 0 to DATA_LEN - 1 do
+    LWriteBuf[I] := Byte((I * 13 + AUnit^.Index) and $FF);
+  try
+    LStream := TFileStream.Create(LPath, fmCreate or fmShareDenyNone);
+    try
+      LStream.WriteBuffer(LWriteBuf[0], DATA_LEN);
+    finally
+      LStream.Free;
+    end;
+    LStream := TFileStream.Create(LPath, fmOpenRead or fmShareDenyNone);
+    try
+      if LStream.Read(LReadBuf[0], DATA_LEN) <> DATA_LEN then
+        raise Exception.Create('Short file read');
+    finally
+      LStream.Free;
+    end;
+    if LReadBuf[DATA_LEN - 1] <> LWriteBuf[DATA_LEN - 1] then
+      raise Exception.Create('File verification mismatch');
+  finally
+    SysUtils.DeleteFile(LPath);
+  end;
+end;
+
+procedure ExecuteStreamUnit(AUnit: PWorkUnit);
+const
+  CHUNK_LEN = 131072;
+var
+  LSrc, LDst: TMemoryStream;
+  LBuf: array of Byte;
+  I: Integer;
+  LCheck: Byte;
+begin
+  SetLength(LBuf, CHUNK_LEN);
+  for I := 0 to CHUNK_LEN - 1 do
+    LBuf[I] := Byte((I * 7 + AUnit^.Index) and $FF);
+  LSrc := TMemoryStream.Create;
+  LDst := TMemoryStream.Create;
+  try
+    LSrc.WriteBuffer(LBuf[0], CHUNK_LEN);
+    LSrc.Position := 0;
+    LDst.CopyFrom(LSrc, CHUNK_LEN);
+    LDst.Position := CHUNK_LEN - 1;
+    LCheck := 0;
+    LDst.ReadBuffer(LCheck, 1);
+    if LCheck <> LBuf[CHUNK_LEN - 1] then
+      raise Exception.Create('Stream copy mismatch');
+  finally
+    LDst.Free;
+    LSrc.Free;
+  end;
+end;
+
+procedure ExecuteJsonUnit(AUnit: PWorkUnit);
+{$IFDEF FPC}
+var
+  LObj, LParsed: TJSONObject;
+  LText: string;
+begin
+  LObj := TJSONObject.Create;
+  try
+    LObj.Add('id', AUnit^.Index);
+    LObj.Add('symbol', 'AAPL');
+    LObj.Add('price', 192.45 + AUnit^.Index * 0.01);
+    LObj.Add('ok', True);
+    LText := LObj.AsJSON;
+  finally
+    LObj.Free;
+  end;
+  LParsed := TJSONObject(GetJSON(LText));
+  try
+    if LParsed.Get('id', -1) <> AUnit^.Index then
+      raise Exception.Create('JSON id mismatch');
+  finally
+    LParsed.Free;
+  end;
+end;
+{$ELSE}
+var
+  LObj, LParsed: TJSONObject;
+  LText: string;
+begin
+  LObj := TJSONObject.Create;
+  try
+    LObj.AddPair('id', TJSONNumber.Create(AUnit^.Index));
+    LObj.AddPair('symbol', 'AAPL');
+    LObj.AddPair('price', TJSONNumber.Create(192.45 + AUnit^.Index * 0.01));
+    LObj.AddPair('ok', TJSONBool.Create(True));
+    LText := LObj.ToJSON;
+  finally
+    LObj.Free;
+  end;
+  LParsed := TJSONObject(TJSONObject.ParseJSONValue(LText));
+  try
+    if (LParsed = nil) or (LParsed.GetValue<Integer>('id') <> AUnit^.Index) then
+      raise Exception.Create('JSON id mismatch');
+  finally
+    LParsed.Free;
+  end;
+end;
+{$ENDIF}
+
+procedure ExecuteSvgUnit(AUnit: PWorkUnit);
+var
+  LPath, LSvg, LLoaded: string;
+  LStream: TStringStream;
+  LBytes: TBytes;
+begin
+  LPath := IncludeTrailingPathDelimiter(AUnit^.TempDir) +
+    Format('demo_svg_%d.svg', [AUnit^.Index]);
+  LSvg := GenerateBenchmarkSvg(12);
+  LBytes := TEncoding.UTF8.GetBytes(UnicodeString(LSvg));
+  try
+    LStream := TStringStream.Create('');
+    try
+      if Length(LBytes) > 0 then
+        LStream.WriteBuffer(LBytes[0], Length(LBytes));
+      LStream.SaveToFile(LPath);
+    finally
+      LStream.Free;
+    end;
+    LStream := TStringStream.Create('');
+    try
+      LStream.LoadFromFile(LPath);
+      LLoaded := LStream.DataString;
+    finally
+      LStream.Free;
+    end;
+    if CountSvgRects(LLoaded) <> 13 then
+      raise Exception.Create('SVG rect count mismatch');
+    if AUnit^.Index = 0 then
+      AUnit^.SvgXml := LLoaded;
+  finally
+    SysUtils.DeleteFile(LPath);
+  end;
+end;
+
+procedure ExecuteZlibUnit(AUnit: PWorkUnit);
+const
+  RAW_LEN = 65536;
+var
+  LRaw, LOut: array of Byte;
+  LCompStream, LDecompStream: TMemoryStream;
+  {$IFDEF FPC}
+  LZip: TCompressionStream;
+  LUnzip: TDecompressionStream;
+  {$ELSE}
+  LZip: TZCompressionStream;
+  LUnzip: TZDecompressionStream;
+  {$ENDIF}
+  I: Integer;
+begin
+  SetLength(LRaw, RAW_LEN);
+  for I := 0 to RAW_LEN - 1 do
+    LRaw[I] := Byte((I mod 31) + (AUnit^.Index and 7));
+
+  LCompStream := TMemoryStream.Create;
+  LDecompStream := TMemoryStream.Create;
+  try
+    {$IFDEF FPC}
+    LZip := TCompressionStream.Create(clFastest, LCompStream);
+    {$ELSE}
+    LZip := TZCompressionStream.Create(clFastest, LCompStream);
+    {$ENDIF}
+    try
+      LZip.WriteBuffer(LRaw[0], RAW_LEN);
+    finally
+      LZip.Free;
+    end;
+
+    LCompStream.Position := 0;
+    {$IFDEF FPC}
+    LUnzip := TDecompressionStream.Create(LCompStream);
+    {$ELSE}
+    LUnzip := TZDecompressionStream.Create(LCompStream);
+    {$ENDIF}
+    try
+      SetLength(LOut, RAW_LEN);
+      if LUnzip.Read(LOut[0], RAW_LEN) <> RAW_LEN then
+        raise Exception.Create('ZLib decompress length mismatch');
+    finally
+      LUnzip.Free;
+    end;
+
+    if LOut[RAW_LEN - 1] <> LRaw[RAW_LEN - 1] then
+      raise Exception.Create('ZLib round-trip byte mismatch');
+  finally
+    LDecompStream.Free;
+    LCompStream.Free;
+  end;
+end;
+
+procedure ExecuteCryptoUnit(AUnit: PWorkUnit);
+const
+  PLAIN_LEN = 65536;
+var
+  LKey, LIv, LPlain, LCipher, LBack: TBytes;
+  I: Integer;
+begin
+  SetLength(LKey, 32);
+  SetLength(LIv, 16);
+  SetLength(LPlain, PLAIN_LEN);
+  for I := 0 to 31 do LKey[I] := Byte((I + AUnit^.Index) and $FF);
+  for I := 0 to 15 do LIv[I] := Byte((I * 3 + AUnit^.Index) and $FF);
+  for I := 0 to PLAIN_LEN - 1 do LPlain[I] := Byte((I * 11 + AUnit^.Index) and $FF);
+
+  if not Aes256CbcEncrypt(LKey, LIv, LPlain, LCipher) then
+    raise Exception.Create('AES-256 encrypt failed');
+  if not Aes256CbcDecrypt(LKey, LIv, LCipher, LBack) then
+    raise Exception.Create('AES-256 decrypt failed');
+  if (Length(LBack) <> PLAIN_LEN) or (LBack[PLAIN_LEN - 1] <> LPlain[PLAIN_LEN - 1]) then
+    raise Exception.Create('AES-256 round-trip mismatch');
+end;
+
+procedure InitDemoSqliteDb(const ADbPath: string);
+{$IFDEF FPC}
+var
+  LConn: TSQLite3Connection;
+  LTrans: TSQLTransaction;
+begin
+  SysUtils.DeleteFile(ADbPath);
+  SysUtils.DeleteFile(ADbPath + '-wal');
+  SysUtils.DeleteFile(ADbPath + '-shm');
+  LConn := TSQLite3Connection.Create(nil);
+  LTrans := TSQLTransaction.Create(nil);
+  try
+    LConn.DatabaseName := ADbPath;
+    LConn.Transaction := LTrans;
+    LTrans.Options := [stoUseImplicit];
+    LConn.Open;
+    LConn.ExecuteDirect('PRAGMA journal_mode=WAL;');
+    LConn.Close;
+    LTrans.Options := [];
+    LConn.Open;
+    LTrans.StartTransaction;
+    LConn.ExecuteDirect('CREATE TABLE IF NOT EXISTS bench (id INTEGER PRIMARY KEY, val TEXT);');
+    LTrans.Commit;
+  finally
+    LTrans.Free;
+    LConn.Free;
+  end;
+end;
+{$ELSE}
+var
+  LConn: TFDConnection;
+begin
+  SysUtils.DeleteFile(ADbPath);
+  SysUtils.DeleteFile(ADbPath + '-wal');
+  SysUtils.DeleteFile(ADbPath + '-shm');
+  LConn := TFDConnection.Create(nil);
+  try
+    LConn.DriverName := 'SQLite';
+    LConn.Params.Values['Database'] := ADbPath;
+    LConn.Params.Values['SharedCache'] := 'False';
+    LConn.Params.Values['LockingMode'] := 'Normal';
+    LConn.Params.Values['JournalMode'] := 'WAL';
+    LConn.Params.Values['Synchronous'] := 'Normal';
+    LConn.Params.Values['BusyTimeout'] := '5000';
+    LConn.Connected := True;
+    LConn.ExecSQL('PRAGMA journal_mode=WAL;');
+    LConn.ExecSQL('CREATE TABLE IF NOT EXISTS bench (id INTEGER PRIMARY KEY, val TEXT);');
+  finally
+    LConn.Free;
+  end;
+end;
+{$ENDIF}
+
+procedure ExecuteSqliteUnit(AUnit: PWorkUnit);
+{$IFDEF FPC}
+var
+  LConn: TSQLite3Connection;
+  LTrans: TSQLTransaction;
+  LQry: TSQLQuery;
+begin
+  LConn := TSQLite3Connection.Create(nil);
+  LTrans := TSQLTransaction.Create(nil);
+  LQry := TSQLQuery.Create(nil);
+  try
+    LConn.DatabaseName := AUnit^.DbPath;
+    LConn.Transaction := LTrans;
+    LQry.Database := LConn;
+    LQry.Transaction := LTrans;
+    // FPC sqlite3conn requires serializing connection open/write/read to avoid WAL deadlock.
+    GSqliteWriteLock.Enter;
+    try
+      LConn.Open;
+      LConn.ExecuteDirect('PRAGMA busy_timeout=5000;');
+      if LTrans.Active then
+        LTrans.Commit;
+      LTrans.StartTransaction;
+      LQry.SQL.Text := 'INSERT OR REPLACE INTO bench (id, val) VALUES (:id, :val)';
+      LQry.ParamByName('id').AsInteger := AUnit^.Index;
+      LQry.ParamByName('val').AsString := 'row-' + IntToStr(AUnit^.Index);
+      LQry.ExecSQL;
+      LTrans.Commit;
+
+      LTrans.StartTransaction;
+      LQry.SQL.Text := 'SELECT val FROM bench WHERE id = :id';
+      LQry.ParamByName('id').AsInteger := AUnit^.Index;
+      LQry.Open;
+      if LQry.FieldByName('val').AsString <> 'row-' + IntToStr(AUnit^.Index) then
+        raise Exception.Create('SQLite read mismatch');
+      LQry.Close;
+      LTrans.Commit;
+      LConn.Close;
+    finally
+      GSqliteWriteLock.Leave;
+    end;
+  finally
+    LQry.Free;
+    LTrans.Free;
+    LConn.Free;
+  end;
+end;
+{$ELSE}
+var
+  LConn: TFDConnection;
+  LQry: TFDQuery;
+begin
+  LConn := TFDConnection.Create(nil);
+  LQry := TFDQuery.Create(nil);
+  try
+    LConn.DriverName := 'SQLite';
+    LConn.Params.Values['Database'] := AUnit^.DbPath;
+    LConn.Params.Values['SharedCache'] := 'False';
+    LConn.Params.Values['LockingMode'] := 'Normal';
+    LConn.Params.Values['Synchronous'] := 'Normal';
+    LConn.Params.Values['BusyTimeout'] := '5000';
+    LQry.Connection := LConn;
+    // Serialize connection open + write transaction for SQLite single-writer safety.
+    GSqliteWriteLock.Enter;
+    try
+      LConn.Connected := True;
+      LConn.ExecSQL('PRAGMA busy_timeout=5000;');
+      LConn.StartTransaction;
+      LQry.SQL.Text := 'INSERT OR REPLACE INTO bench (id, val) VALUES (:id, :val)';
+      LQry.ParamByName('id').AsInteger := AUnit^.Index;
+      LQry.ParamByName('val').AsString := 'row-' + IntToStr(AUnit^.Index);
+      LQry.ExecSQL;
+      LConn.Commit;
+    finally
+      GSqliteWriteLock.Leave;
+    end;
+
+    LQry.SQL.Text := 'SELECT val FROM bench WHERE id = :id';
+    LQry.ParamByName('id').AsInteger := AUnit^.Index;
+    LQry.Open;
+    if LQry.FieldByName('val').AsString <> 'row-' + IntToStr(AUnit^.Index) then
+      raise Exception.Create('SQLite read mismatch');
+    LQry.Close;
+  finally
+    LQry.Free;
+    LConn.Free;
+  end;
+end;
+{$ENDIF}
+
+procedure ExecuteHttpUnit(AUnit: PWorkUnit);
+var
+  LBaseUrl, LBody, LResp: string;
+  {$IFDEF FPC}
+  LClient: TFPHTTPClient;
+  LOut: TStringStream;
+  {$ELSE}
+  LClient: THTTPClient;
+  LPostStream: TStringStream;
+  LHttpResp: IHTTPResponse;
+  {$ENDIF}
+begin
+  if AUnit^.ServerPort = 0 then
+    raise Exception.Create('Loopback HTTP server port is 0');
+  LBaseUrl := Format('http://127.0.0.1:%d', [AUnit^.ServerPort]);
+  LBody := Format('post-%d', [AUnit^.Index]);
+
+  {$IFDEF FPC}
+  LClient := TFPHTTPClient.Create(nil);
+  LOut := TStringStream.Create('');
+  try
+    LClient.AllowRedirect := False;
+    LClient.Get(LBaseUrl + '/get', LOut);
+    if LOut.DataString <> 'DEMO_GET_OK' then
+      raise Exception.Create('HTTP GET mismatch');
+    LResp := LClient.SimpleFormPost(LBaseUrl + '/post', LBody);
+    if Pos(LBody, LResp) = 0 then
+      raise Exception.Create('HTTP POST mismatch');
+  finally
+    LOut.Free;
+    LClient.Free;
+  end;
+  {$ELSE}
+  LClient := THTTPClient.Create;
+  LPostStream := TStringStream.Create(LBody, TEncoding.UTF8);
+  try
+    LHttpResp := LClient.Get(LBaseUrl + '/get');
+    if LHttpResp.ContentAsString(TEncoding.UTF8) <> 'DEMO_GET_OK' then
+      raise Exception.Create('HTTP GET mismatch');
+    LPostStream.Position := 0;
+    LHttpResp := LClient.Post(LBaseUrl + '/post', LPostStream);
+    LResp := LHttpResp.ContentAsString(TEncoding.UTF8);
+    if LResp <> LBody then
+      raise Exception.Create('HTTP POST mismatch');
+  finally
+    LPostStream.Free;
+    LClient.Free;
+  end;
+  {$ENDIF}
+end;
+
+procedure ExecuteWebSocketUnit(AUnit: PWorkUnit);
+var
+  LErr: string;
+begin
+  {$IFDEF MSWINDOWS}
+  if AUnit^.ServerPort = 0 then
+    raise Exception.Create('Loopback WebSocket server port is 0');
+  if not WsLoopbackEcho(AUnit^.ServerPort, 4, AnsiString('WS_PING_' + IntToStr(AUnit^.Index)), LErr) then
+    raise Exception.Create(LErr);
+  {$ELSE}
+  raise Exception.Create('WebSocket loopback requires Windows Winsock');
+  {$ENDIF}
+end;
+
+procedure ExecuteProducerConsumerUnit(AUnit: PWorkUnit);
+var
+  I: Integer;
+  LSum: Int64;
+begin
+  LSum := 0;
+  for I := 1 to 2000 do
+    Inc(LSum, (I * (AUnit^.Index + 1)) mod 97);
+  AUnit^.SumOut := LSum;
+end;
+
+procedure ExecuteOneUnit(AUnit: PWorkUnit);
+begin
+  try
+    case AUnit^.Scenario of
+      dsFileIo: ExecuteFileIoUnit(AUnit);
+      dsStream: ExecuteStreamUnit(AUnit);
+      dsJson: ExecuteJsonUnit(AUnit);
+      dsSvg: ExecuteSvgUnit(AUnit);
+      dsZlib: ExecuteZlibUnit(AUnit);
+      dsCrypto: ExecuteCryptoUnit(AUnit);
+      dsSqlite: ExecuteSqliteUnit(AUnit);
+      dsHttpGetPost: ExecuteHttpUnit(AUnit);
+      dsWebSocket: ExecuteWebSocketUnit(AUnit);
+      dsProducerConsumer: ExecuteProducerConsumerUnit(AUnit);
+    end;
+    AUnit^.Ok := True;
+  except
+    on E: Exception do
+    begin
+      AUnit^.Ok := False;
+      AUnit^.ErrorMsg := E.ClassName + ': ' + E.Message;
+    end;
+  end;
+end;
+
+{ TCoroWorker }
+
+constructor TCoroWorker.Create(const AUnits: TWorkUnitPtrArray; AStartIdx, ACount: Integer;
+  AEndpoint: TCoroPostEndpoint);
+begin
+  inherited Create(True);
+  FreeOnTerminate := False;
+  FUnits := AUnits;
+  FStartIdx := AStartIdx;
+  FCount := ACount;
+  FEndpoint := AEndpoint;
+  FEndpoint.AddRef;
+end;
+
+procedure TCoroWorker.Execute;
+var
+  I: Integer;
+  LUnit: PWorkUnit;
+begin
+  try
+    for I := FStartIdx to FStartIdx + FCount - 1 do
+    begin
+      LUnit := FUnits[I];
+      ExecuteOneUnit(LUnit);
+      if LUnit^.Ok then
+        LUnit^.Future.TrySetSucceeded
+      else
+        LUnit^.Future.TrySetFailed(MakeErrorSnapshot(1, 'EBench', LUnit^.ErrorMsg));
+      FEndpoint.PostWake(LUnit^.Token, wrCompleted);
+    end;
+  finally
+    FEndpoint.Release;
+  end;
+end;
+
+function RunDemoScenario(AScenario: TDemoScenarioId; AMode: TDemoMode;
+  const AConfig: TDemoRunConfig; AOnPump: TDemoUiPumpProc;
+  AUserData: Pointer): TDemoBenchResult;
+var
+  LCount, I, LWorkerCount, LPerWorker, LStartIdx, LChunk, LDone: Integer;
+  LUnits: TWorkUnitPtrArray;
+  LUnitPool: TCoroBlockPool;
+  LFramePool: TCoroBlockPool;
+  LSched: TCoroScheduler;
+  LEndpoint: TCoroPostEndpoint;
+  LFrames: array of PDemoFrame;
+  LWorkers: array of TCoroWorker;
+  LDbPath: string;
+  {$IFNDEF FPC}
+  LDriverLink: TFDPhysSQLiteDriverLink;
+  {$ENDIF}
+  LStartMs, LPollStart, LPollDt: Double;
+begin
+  Result.Scenario := AScenario;
+  Result.Mode := AMode;
+  Result.Success := False;
+  Result.ElapsedMs := 0;
+  Result.Operations := 0;
+  Result.OpsPerSec := 0;
+  Result.MaxUiStallMs := 0;
+  Result.SvgPreviewXml := '';
+  Result.ErrorMessage := '';
+
+  ForceDirectories(AConfig.TempDir);
+  LCount := ScenarioUnitCount(AScenario, AConfig.ScaleFactor);
+  Result.Operations := LCount;
+  LDbPath := '';
+
+  {$IFNDEF FPC}
+  LDriverLink := nil;
+  {$ENDIF}
+  if AScenario = dsSqlite then
+  begin
+    {$IFDEF FPC}
+    if AConfig.SqliteDllPath <> '' then
+      SQLiteDefaultLibrary := AConfig.SqliteDllPath;
+    {$ELSE}
+    LDriverLink := TFDPhysSQLiteDriverLink.Create(nil);
+    if AConfig.SqliteDllPath <> '' then
+      LDriverLink.VendorLib := AConfig.SqliteDllPath;
+    {$ENDIF}
+    LDbPath := IncludeTrailingPathDelimiter(AConfig.TempDir) + 'coro_demo_bench.db';
+    InitDemoSqliteDb(LDbPath);
+  end;
+
+  LUnitPool := TCoroBlockPool.Create(SizeOf(TWorkUnit), LCount, False);
+  SetLength(LUnits, LCount);
+  try
+    for I := 0 to LCount - 1 do
+    begin
+      LUnits[I] := PWorkUnit(LUnitPool.Acquire);
+      Initialize(LUnits[I]^);
+      LUnits[I]^.Scenario := AScenario;
+      LUnits[I]^.Index := I;
+      LUnits[I]^.TempDir := AConfig.TempDir;
+      LUnits[I]^.ServerPort := AConfig.ServerPort;
+      LUnits[I]^.DbPath := LDbPath;
+    end;
+
+    if AMode = dmTraditional then
+    begin
+      LStartMs := NowMsDouble;
+      for I := 0 to LCount - 1 do
+        ExecuteOneUnit(LUnits[I]);
+      Result.ElapsedMs := NowMsDouble - LStartMs;
+      // Traditional synchronous execution stalls the calling/UI thread for the entire duration.
+      Result.MaxUiStallMs := Result.ElapsedMs;
+    end
+    else
+    begin
+      LWorkerCount := AConfig.WorkerCount;
+      if LWorkerCount < 1 then LWorkerCount := 1;
+      if LWorkerCount > LCount then LWorkerCount := LCount;
+
+      LFramePool := TCoroBlockPool.Create(SizeOf(TDemoFrame), LCount, False);
+      LSched := TCoroScheduler.Create;
+      LEndpoint := TCoroPostEndpoint.Create(LSched);
+      SetLength(LFrames, LCount);
+      SetLength(LWorkers, LWorkerCount);
+      try
+        LSched.Reserve(LCount + 8, LCount + 8, LCount + 8, 16);
+        for I := 0 to LCount - 1 do
+        begin
+          LFrames[I] := PDemoFrame(LFramePool.Acquire);
+          FillChar(LFrames[I]^, SizeOf(TDemoFrame), 0);
+          LFrames[I]^.Scheduler := LSched;
+          LUnits[I]^.Future := TCoroFuture.Create;
+          LSched.Spawn(LFrames[I], DemoWaitResume, nil);
+        end;
+        LSched.Poll(LCount + 8, 0);
+        for I := 0 to LCount - 1 do
+          LUnits[I]^.Token := LFrames[I]^.Token;
+
+        LPerWorker := LCount div LWorkerCount;
+        LStartIdx := 0;
+        for I := 0 to LWorkerCount - 1 do
+        begin
+          if I = LWorkerCount - 1 then
+            LChunk := LCount - LStartIdx
+          else
+            LChunk := LPerWorker;
+          LWorkers[I] := TCoroWorker.Create(LUnits, LStartIdx, LChunk, LEndpoint);
+          Inc(LStartIdx, LChunk);
+        end;
+
+        LStartMs := NowMsDouble;
+        for I := 0 to LWorkerCount - 1 do
+          LWorkers[I].Start;
+
+        repeat
+          LPollStart := NowMsDouble;
+          LSched.Poll(64, 8);
+          if Assigned(AOnPump) then
+            AOnPump(AUserData);
+          LPollDt := NowMsDouble - LPollStart;
+          if LPollDt > Result.MaxUiStallMs then
+            Result.MaxUiStallMs := LPollDt;
+
+          LDone := 0;
+          for I := 0 to LCount - 1 do
+            if LFrames[I]^.WakeCount = 1 then
+              Inc(LDone);
+          if LDone < LCount then
+            Sleep(1);
+        until LDone = LCount;
+        Result.ElapsedMs := NowMsDouble - LStartMs;
+
+        for I := 0 to LWorkerCount - 1 do
+        begin
+          LWorkers[I].WaitFor;
+          LWorkers[I].Free;
+        end;
+      finally
+        for I := 0 to LCount - 1 do
+        begin
+          if LUnits[I]^.Future <> nil then
+          begin
+            LUnits[I]^.Future.Release;
+            LUnits[I]^.Future := nil;
+          end;
+          if LFrames[I] <> nil then
+            LFramePool.Release(LFrames[I]);
+        end;
+        LEndpoint.Detach;
+        LEndpoint.Release;
+        LSched.Free;
+        LFramePool.Free;
+      end;
+    end;
+
+    Result.Success := True;
+    for I := 0 to LCount - 1 do
+    begin
+      if not LUnits[I]^.Ok then
+      begin
+        Result.Success := False;
+        if Result.ErrorMessage = '' then
+          Result.ErrorMessage := LUnits[I]^.ErrorMsg;
+      end;
+      if (AScenario = dsSvg) and (LUnits[I]^.SvgXml <> '') then
+        Result.SvgPreviewXml := LUnits[I]^.SvgXml;
+    end;
+    if Result.ElapsedMs > 0.001 then
+      Result.OpsPerSec := (Result.Operations / Result.ElapsedMs) * 1000.0;
+  finally
+    for I := 0 to LCount - 1 do
+    begin
+      Finalize(LUnits[I]^);
+      LUnitPool.Release(LUnits[I]);
+    end;
+    LUnitPool.Free;
+    if LDbPath <> '' then
+    begin
+      SysUtils.DeleteFile(LDbPath);
+      SysUtils.DeleteFile(LDbPath + '-wal');
+      SysUtils.DeleteFile(LDbPath + '-shm');
+    end;
+    {$IFNDEF FPC}
+    LDriverLink.Free;
+    {$ENDIF}
+  end;
+end;
+
+function RunDemoPair(AScenario: TDemoScenarioId; const AConfig: TDemoRunConfig;
+  AOnPump: TDemoUiPumpProc; AUserData: Pointer): TDemoScenarioPair;
+begin
+  Result.Scenario := AScenario;
+  Result.Traditional := RunDemoScenario(AScenario, dmTraditional, AConfig, AOnPump, AUserData);
+  Result.Coroutine := RunDemoScenario(AScenario, dmCoroutine, AConfig, AOnPump, AUserData);
+  Result.HasBoth := Result.Traditional.Success and Result.Coroutine.Success;
+end;
+
+initialization
+  GSqliteWriteLock := SyncObjs.TCriticalSection.Create;
+
+finalization
+  GSqliteWriteLock.Free;
+  GSqliteWriteLock := nil;
+
+end.
