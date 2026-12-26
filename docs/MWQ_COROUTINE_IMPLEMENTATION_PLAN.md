@@ -8,6 +8,8 @@
 
 Work through the milestones in order. Use `executing-plans` as needed. For each task, write a failing test first, implement the behavior, and record the verification results. Check off the task once it meets its acceptance criteria. When revising the plan, explain the reason and affected areas in the Git commit message in this repository.
 
+Before starting the next implementation step, follow the [project rules](../AGENTS.md) to automatically commit the verified work, push it, and confirm the commit on the remote branch.
+
 **Goal** Share one stackless scheduler core between Delphi and Lazarus/FPC. Applications can opt into thread pool, file, network, and database integrations. The core and shared tests must build and run independently of TradeHub, MWQ_StockPack, and MWQ_ThreadPool.
 
 **Architecture** Each scheduler runs on one owner thread. External executors receive work through adapters and post events back to the owner scheduler on completion. In phase two, use real application needs to define a subset of Pascal coroutine syntax and translate it into state machines for the same runtime.
@@ -410,4 +412,4 @@ Expect exit code 0 for compilation and execution on all three targets, at least 
 
 - [ ] Record each repository's commit ID, compiler version, target platform, test flags, and failing cases. Report build, execution, memory checks, and host integration results separately.
 - [ ] In M4, build `MWQ_StockPack/DXUnitTests/Pjt_StockPack_DXTest.dproj` and `TradeHub/client/TradeHub.dproj` with isolated output directories. Confirm that the new tests are discovered and run. Record both sandbox replay IDs, data coverage, and the first difference.
-- [ ] When authorized to commit, split each milestone by feature and include only the relevant work. Review file encodings and staged diffs before committing. Follow the project's bilingual English and Chinese Conventional Commits convention. Leave unfinished stages unchecked.
+- [ ] For each implementation step, verify that the remote branch contains a separate bilingual Conventional Commit with the relevant changes and test results. Report the milestone, step, and short commit ID before proceeding. Leave unfinished tasks unchecked.

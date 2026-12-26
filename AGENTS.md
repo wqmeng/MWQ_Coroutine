@@ -22,6 +22,17 @@ These rules apply to code, tests, examples, and documentation throughout this re
 - Keep requirements, milestones, task status, examples, and verification results consistent. If the versions diverge, reconcile the Chinese text with the English version.
 - Before handing off the work, check that both files exist, the primary document is English only, and links in both versions point to the intended files.
 
+## Commit each implementation step before continuing
+
+A step is one independently verifiable change. Split large checklist items into smaller steps. Automatically complete this sequence for every step that changes files in this repository, without waiting for another commit request.
+
+1. Run the checks for the step. Record progress and verification results in both versions of the plan. Leave a task unchecked until it meets all its acceptance criteria.
+2. Stage only this step's code, tests, and related documentation. Review the staged diff and file encodings. Preserve unrelated work.
+3. Create one bilingual English and Chinese Conventional Commit for the step. Identify the milestone and step, explain why each file changed, and record the checks and results. Keep separate steps in separate commits.
+4. Push to the current branch's upstream (currently `origin/main`). Verify that the remote branch contains the commit. Report the step, short commit ID, and verification result so the user can inspect it with `git show <commit>`.
+
+Start the next step only after verification, commit, and push succeed. If any of these fails, preserve the work, resolve the issue, and retry. Report any unresolved blocker. Do not force-push or squash published steps.
+
 ## Delphi comments
 
 - Write and maintain concise, English-only comments in the same change as the code they describe. Explain the intent, ownership, thread affinity, or cancellation behavior where it matters. Follow the [Delphi comment style guide](https://docwiki.embarcadero.com/RADStudio/Florence/en/Delphi_Comments). Use `//` for short notes and `{ ... }` for block comments. Avoid restating obvious code.
