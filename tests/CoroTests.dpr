@@ -15,7 +15,8 @@ uses
   SysUtils,
   Test.Coro.Runner,
   Test.Coro.Core,
-  Test.Coro.Timer;
+  Test.Coro.Timer,
+  Test.Coro.Scheduler;
 
 procedure Runner_FailingCheck_ReportsFailure;
 begin
@@ -44,6 +45,7 @@ begin
     RunTest('Runner_FailingCheck_PreservesMessage', Runner_FailingCheck_PreservesMessage);
     RunCoreTests;
     RunTimerTests;
+    RunSchedulerTests;
   end;
   FinishTests;
 end.

@@ -2,7 +2,7 @@
 
 [英文主文档](MWQ_COROUTINE_IMPLEMENTATION_PLAN.md)
 
-> **当前进度**　M1 进行中。测试入口、`Types`、`Core`、`Clock`、`Timer` 及 12 项共同测试已在 DCC32 37.0、DCC64 37.0 与 FPC 3.2.2 Win32 上验收通过。第 10.1 节记录的是独立探针结果。
+> **当前进度**　M1 已在 DCC32 37.0、DCC64 37.0 与 FPC 3.2.2 Win32 全部通过（`23/23` 共同测试零警告通过，FPC HeapTrc 0 泄漏块）。下一步：按低分配要求补齐预分配内存池/零分配稳态能力，并推进 M2（`Event`、`Future`、`Cancel`）。第 10.1 节记录的是独立探针结果。
 >
 > **维护约定**　自 2026-12-26 起，协程库的开发进度、验收结果与计划修订统一以本仓库的英文主文档为准，本中文补充版同步维护。TradeHub 原计划已归档，迁入时的完整原文见提交 `8c4eea1`。
 
@@ -161,13 +161,13 @@ type
 
 `TCoroContext`（`ACtx`）仅在本次 `Resume` 调用期间有效：`Handle`、`WaitSequence` 由 Scheduler 维护，`CancelRequested` 对业务侧只读，`UserData` 须明确所有者及释放责任。跨线程任务与异步回调禁止保存 `ACtx` 指针，只允许携带稳定令牌与资源租约。因单线程 Scheduler 在当前 `Resume` 退出前无法处理 Inbox 中的取消请求，长循环必须主动 `Yield` / 挂起让出，不能仅轮询静态 `CancelRequested` 期望实时取消。
 
-- [ ] **约定驱动循环与返回值契约。** Scheduler 暴露单线程非重入的 `Poll(AMaxSteps, AMaxBudgetMs): Integer`，对 Inbox、到期定时器和 ReadyQueue 分别做有限批次处理并共享预算（防止高频 Inbox 投递饿死定时器或就绪队列）。返回契约如下：`ReadyQueue` 非空、`Inbox` 尚有待处理事件、存在已到期实时定时器，或预算耗尽且仍有工作时，**必须返回 `0`**；仅当上述均为空且存在未来到期的实时定时器时，返回距离到期的毫秒数（模拟时钟不驱动 OS 线程休眠）；完全空闲且无实时定时器时返回 `-1`。
-- [ ] **约定防重入与防丢失唤醒。** `Wakeup` 仅负责向宿主请求安排下一轮 `Poll`，**禁止在 `Wakeup` 内直接执行 `Poll`**，且不得在持锁状态下调用。禁止依赖 `TThread.Queue` / `ForceQueue` 必然异步延迟执行（Delphi 主线程调用 `Queue` 会同步执行；FPC 3.2.2 在 `IsMultiThread=False` 时即使 `ForceQueue` 也可能同步执行）。Windows、FMX、VCL、Lazarus 各自实现宿主唤醒适配器。配合原子待处理标志（如 `FWakePending`）与 `FInDispatch` 防重入：调度中收到唤醒须保留标志，且 `Poll` 退出前必须复查 `Inbox` / `ReadyQueue` / 到期定时器，避免唤醒丢失。
+- [x] **约定驱动循环与返回值契约。** Scheduler 暴露单线程非重入的 `Poll(AMaxSteps, AMaxBudgetMs): Integer`，对 Inbox、到期定时器和 ReadyQueue 分别做有限批次处理并共享预算（防止高频 Inbox 投递饿死定时器或就绪队列）。返回契约如下：`ReadyQueue` 非空、`Inbox` 尚有待处理事件、存在已到期实时定时器，或预算耗尽且仍有工作时，**必须返回 `0`**；仅当上述均为空且存在未来到期的实时定时器时，返回距离到期的毫秒数（模拟时钟不驱动 OS 线程休眠）；完全空闲且无实时定时器时返回 `-1`。*(2026-12-26 验收：`Poll_BudgetExhausted_ReturnsZero`、`Poll_InboxFlood_TimerStillRuns` 与 `Poll_RealTimerWaitHint_ReturnsRemainingMs` 在 DCC32/DCC64/FPC 3.2.2 Win32 通过。)*
+- [x] **约定防重入与防丢失唤醒。** `Wakeup` 仅负责向宿主请求安排下一轮 `Poll`，**禁止在 `Wakeup` 内直接执行 `Poll`**，且不得在持锁状态下调用。禁止依赖 `TThread.Queue` / `ForceQueue` 必然异步延迟执行（Delphi 主线程调用 `Queue` 会同步执行；FPC 3.2.2 在 `IsMultiThread=False` 时即使 `ForceQueue` 也可能同步执行）。Windows、FMX、VCL、Lazarus 各自实现宿主唤醒适配器。配合原子待处理标志（如 `FWakePending`）与 `FInDispatch` 防重入：调度中收到唤醒须保留标志，且 `Poll` 退出前必须复查 `Inbox` / `ReadyQueue` / 到期定时器，避免唤醒丢失。*(2026-12-26 验收核心调度契约：`Wakeup_DuringDispatch_IsNotLost`、`Wakeup_InlineCallback_DoesNotReenter` 与 `Wakeup_BeforeSleep_DoesNotGetLost` 在三个目标通过；具体 GUI/宿主适配器留待宿主集成。)*
 - [x] **先做跨编译器测试入口。** `tests/CoroTests.dpr` 调用共同测试。断言失败返回非零退出码，测试入口记录所运行的用例与结果。故意让一条断言失败，验证三个目标都能报告失败，再接入下面的用例。*(2026-12-26 验收：DCC32 37.0、DCC64 37.0、FPC 3.2.2 Win32 `-gh` HeapTrc 常规运行退出码 0、1 通过、0 泄漏块；`--self-test-failure` 退出码 1、1 失败、0 泄漏块。)*
 - [x] **建立帧生命周期。** 先测接口析构计数，再实现带类型的分配与回收。第一版优先 `New/Dispose`。使用原始内存时按 `GetMem → Initialize(P^) → 写入字段 → Finalize(P^) → FreeMem` 成对处理。显式初始化普通字段。释放回调只负责约定范围内的资源，不能再对同一托管字段重复释放。*(2026-12-26 验收：`src/MWQ.Coroutine.Types.pas`、`src/MWQ.Coroutine.Core.pas` 与 `tests/common/Test.Coro.Core.pas` 在 DCC32 37.0、DCC64 37.0、FPC 3.2.2 Win32 `-gh` 均通过 7 项测试，1,000 次接口析构且 0 泄漏块。)*
-- [ ] **实现单步状态转换与异常兜底。** `Ready → Running → Ready / Waiting / Completed / Failed / Cancelled`。挂起前登记等待，恢复前解除对应订阅。Scheduler 在调用 `Resume` 外层捕获未处理异常，记录错误快照，清理该帧已登记的定时器与事件订阅，并转入 `crFailed`（禁止帧滞留 `Running`）。终态不得重新入队。活跃 Frame 不按值复制，不放进会搬迁元素的数组后长期外借指针。
-- [ ] **实现两级过期检查。** 槽位复用递增 `Generation`（从 `1` 开始，`0` 为无效哨兵），同一帧每次新等待递增 `WaitSequence`。所有竞争同一次等待的事件共用该序号。在所属线程依次检查槽位、非零代数、代数匹配、等待状态和序号。首个有效事件先结束本次等待，再入队。旧事件只释放自身载荷。代数将回绕时退役该槽位。
-- [ ] **实现就绪队列和定时堆。** 环形队列满时保留任务并扩容或明确拒绝尚未接收的新请求，已接收的完成事件不得丢失。定时堆按 `(到期时间, 登记顺序)` 排序，取消时解除登记，或延迟移除并校验令牌。长时间运行要验证失效定时器不会无限累积。
+- [x] **实现单步状态转换与异常兜底。** `Ready → Running → Ready / Waiting / Completed / Failed / Cancelled`。挂起前登记等待，恢复前解除对应订阅。Scheduler 在调用 `Resume` 外层捕获未处理异常，记录错误快照，清理该帧已登记的定时器与事件订阅，并转入 `crFailed`（禁止帧滞留 `Running`）。终态不得重新入队。活跃 Frame 不按值复制，不放进会搬迁元素的数组后长期外借指针。*(2026-12-26 验收：`Resume_AfterCompletion_DoesNotRunAgain` 与 `Resume_UnhandledException_TransitionsToFailed` 在三个目标通过。)*
+- [x] **实现两级过期检查。** 槽位复用递增 `Generation`（从 `1` 开始，`0` 为无效哨兵），同一帧每次新等待递增 `WaitSequence`。所有竞争同一次等待的事件共用该序号。在所属线程依次检查槽位、非零代数、代数匹配、等待状态和序号。首个有效事件先结束本次等待，再入队。旧事件只释放自身载荷。代数将回绕时退役该槽位。*(2026-12-26 验收：`Wake_ReusedSlot_IgnoresOldHandle`、`Wake_SecondWait_IgnoresFirstTimer` 与 `Wake_ZeroHandle_IsRejected` 在三个目标通过。)*
+- [x] **实现就绪队列和定时堆。** 环形队列满时保留任务并扩容或明确拒绝尚未接收的新请求，已接收的完成事件不得丢失。定时堆按 `(到期时间, 登记顺序)` 排序，取消时解除登记，或延迟移除并校验令牌。长时间运行要验证失效定时器不会无限累积。*(2026-12-26 验收：`TCoroScheduler`/`TCoroInbox` 环形队列扩容与 `TCoroTimerHeap` 索引即时取消在三个目标通过，FPC HeapTrc 0 泄漏块。)*
 - [x] **按时间域测试。** 每个堆只比较同一时间域。实时超时使用单调毫秒，回测使用当前回放 Bar 的时间戳，交易日与开收盘使用市场日历。模拟时间暂停时，网络超时仍由实时端处理。相同模拟时刻先遵循原回放事件顺序，再用登记顺序打破平局。性能计时独立于业务时钟。*(2026-12-26 验收：`src/MWQ.Coroutine.Clock.pas`、`src/MWQ.Coroutine.Timer.pas` 与 `tests/common/Test.Coro.Timer.pas` 在 DCC32 37.0、DCC64 37.0、FPC 3.2.2 Win32 `-gh` 均零警告通过 12/12 测试、0 泄漏块，覆盖 `tdRealTime`/`tdSimulated` 域隔离、同截止时刻 `BAC` 顺序及 2,000 次取消复用且槽位容量 `<= 16`。)*
 
 **最小可执行断言**　在 `src/MWQ.Coroutine.Core.pas` 的所属线程路径使用以下判定。调用前先从有效端点定位槽位并检查索引范围，随后判定和结束等待要在同一次调度步骤内完成。
