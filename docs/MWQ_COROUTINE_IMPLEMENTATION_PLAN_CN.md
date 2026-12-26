@@ -456,6 +456,11 @@ FPC HeapTrc（`-gh`）实测 `2497 分配 / 2497 释放 / 0 未释放块`。短�
 - [x] 单独验证跨暂停点 `try..finally`。正常返回、循环跳出、取消和异常都要逆序执行已激活的清理块且各执行一次。第一版禁止在 `finally`、`except` 内再次等待。 *(已于 2026-12-27 验证：`compiler/tests/nested_finally.coro.pas` 与 `compiler/tests/Test.Coro.Generated.dpr` 在 DCC32 37.0、DCC64 37.0 与 FPC 3.2.2 Win32 `-gh`（`0` 泄漏）上全部通过 `NestedNormal`、`NestedCancel`、`NestedException`，严格按逆序 `cleanup_inner,cleanup_outer` 各执行一次；`neg_await_in_finally.coro.pas` 以 `CORO004` 拒绝。)*
 - [x] 生成“输出行号 → 原文件、行列、状态号”映射；因第 10.1 节已证实 FPC 3.2.2 会忽略 `{$LINE}`，除在 Delphi 目标可选输出 `{$LINE}` 外，所有生成代码都应附带原位置注释或独立 SourceMap。对相同输入事件比较生成代码和手写状态机的结果、恢复顺序和析构顺序。负例必须定位到原输入，不能静默改变语义。 *(已于 2026-12-27 验证：输出 `// @src file:line:col state=N`、可选 `{$IFNDEF FPC}{$LINE ...}{$ENDIF}`（`--emit-line`）及独立 `-m` SourceMap 精确映射。`Test.Coro.Generated.dpr` 证实生成代码与 `Ref.Coro.Sample.pas` 在 DCC32、DCC64（`enter:delphi`）及 FPC 3.2.2 Win32 `-gh`（`enter:fpc`，`630/630/0` 泄漏）上的事件轨迹、析构次数（`1`）和存活数（`0`）完全一致。)*
 
+**第二阶段 DSL 图形界面演示套件（`demo/dsl/`，2026-12-27）：**
+在不触碰第一阶段任何 Demo 文件的前提下，新建 3 套独立第二阶段 GUI 工程（`demo/dsl/vcl/CoroDslVcl.dpr`、`demo/dsl/fmx/CoroDslFmx.dpr`、`demo/dsl/lazarus/CoroDslLaz.lpi`，其中 Lazarus 已实机接入 `<ExecuteBefore>` 自动执行 `tools/coro-prebuild.bat`）。全部 12 项场景（`dsFileIo`、`dsIocpPipes`、`dsStream`、`dsJsonFast`、`dsSvg`、`dsZlib`、`dsCrypto`、`dsSqliteNative`、`dsHttpGetPost`、`dsWebSocket`、`dsProducerConsumer`、`dsTimerCancel`）均以线性 `{ @coroutine }` 语法编写在 `demo/dsl/templates/Demo.Dsl.CoroWorkflows.coro.pas` 并持久展开复用到 `demo/dsl/gen/Demo.Dsl.CoroWorkflows.pas`（零手写状态机，覆盖两段式 HTTP `Await`、IOCP 命名管道、`for..to`/`case`/`Continue`/`Break`/`repeat..until`/`Exit`/嵌套 `try..finally` 流水线及 1,000 协程批量取消清理）：
+- 全部 5 个 GUI 目标（`VCL32`、`VCL64`、`FMX32`、`FMX64`、`LAZ64`）均 `12/12` 通过（`Failed=0`，零警告；FPC 3.2.2 Win32 `-gh` 探针 `89,410 / 89,410 / 0` 泄漏）。
+- 自动生成状态机相对传统同步实测加速比：`IOCP 命名管道` **`58.95x–66.09x`**（`~992–1006 ms → 15.19–16.89 ms`），`HTTP GET/POST` **`3.51x–4.72x`**（`498–672 ms → 123–142 ms`），`文件 I/O` **`2.05x–2.78x`**，`SVG` **`1.82x–2.29x`**，`生产者-消费者（多阶段控制流）` **`1.68x–2.70x`**（FMX64 `1.93 ms → 0.71 ms`）。
+
 ## 10. 验证记录与复现入口
 
 - [x] **隔离的常用库异步对接验收已达成（`v1.1.0-io-acceptance`，2026-12-26）。** 未修改任何外部仓库：

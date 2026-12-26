@@ -58,10 +58,16 @@ out\comp\MWQ.Coroutine.Compiler.exe -i compiler\tests\sample_loop_finally.coro.p
 
 ### 3. Run the GUI comparison demos
 
-- **Delphi VCL:** build `demo/vcl/CoroStressVcl.dpr` (optional Win64 defines: `-dUSE_ZSQLITE`, `-dUSE_NESLIB_JSON`, `-dUSE_CROSSSOCKET`).
-- **Delphi FMX:** build `demo/fmx/CoroStressFmx.dpr` (same optional Win64 defines).
-- **Lazarus 4.8 LCL:** open and build `demo/lazarus/CoroStressLaz.lpi`.
-- Headless CLI verification flags supported by all three GUI demos: `--locale=en|zh_CN`, `--run-all-and-exit`, `--out=<report.txt>`, `--sqlite=<path\to\sqlite3.dll>`.
+- **Phase 1 handwritten state-machine demos:**
+  - **Delphi VCL:** `demo/vcl/CoroStressVcl.dpr` (optional Win64 defines: `-dUSE_ZSQLITE`, `-dUSE_NESLIB_JSON`, `-dUSE_CROSSSOCKET`).
+  - **Delphi FMX:** `demo/fmx/CoroStressFmx.dpr` (same optional Win64 defines).
+  - **Lazarus 4.8 LCL:** `demo/lazarus/CoroStressLaz.lpi`.
+- **Phase 2 `.coro.pas` DSL auto-generated demos (`demo/dsl/`, 12 scenarios, zero handwritten state machines):**
+  - Templates: `demo/dsl/templates/Demo.Dsl.CoroWorkflows.coro.pas` → persisted reusable output `demo/dsl/gen/Demo.Dsl.CoroWorkflows.pas`.
+  - **Delphi VCL:** `demo/dsl/vcl/CoroDslVcl.dpr`
+  - **Delphi FMX:** `demo/dsl/fmx/CoroDslFmx.dpr`
+  - **Lazarus 4.8 LCL:** `demo/dsl/lazarus/CoroDslLaz.lpi` (pre-configured `<ExecuteBefore>` calling `tools/coro-prebuild.bat`).
+- Headless CLI verification flags supported by all GUI demos: `--locale=en|zh_CN`, `--run-all-and-exit`, `--out=<report.txt>`, `--sqlite=<path\to\sqlite3.dll>`.
 
 ## Current milestones
 

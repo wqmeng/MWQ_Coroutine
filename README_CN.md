@@ -58,10 +58,16 @@ out\comp\MWQ.Coroutine.Compiler.exe -i compiler\tests\sample_loop_finally.coro.p
 
 ### 3. 运行图形界面对比 Demo
 
-- **Delphi VCL：** 编译 `demo/vcl/CoroStressVcl.dpr`（Win64 可选宏：`-dUSE_ZSQLITE`、`-dUSE_NESLIB_JSON`、`-dUSE_CROSSSOCKET`）。
-- **Delphi FMX：** 编译 `demo/fmx/CoroStressFmx.dpr`（同上可选宏）。
-- **Lazarus 4.8 LCL：** 打开并编译 `demo/lazarus/CoroStressLaz.lpi`。
-- 三套 Demo 均支持自动化命令行参数：`--locale=en|zh_CN`、`--run-all-and-exit`、`--out=<report.txt>`、`--sqlite=<path\to\sqlite3.dll>`。
+- **第一阶段手写状态机 Demo（原样保留）：**
+  - **Delphi VCL：** `demo/vcl/CoroStressVcl.dpr`（Win64 可选宏：`-dUSE_ZSQLITE`、`-dUSE_NESLIB_JSON`、`-dUSE_CROSSSOCKET`）。
+  - **Delphi FMX：** `demo/fmx/CoroStressFmx.dpr`（同上可选宏）。
+  - **Lazarus 4.8 LCL：** `demo/lazarus/CoroStressLaz.lpi`。
+- **第二阶段 `.coro.pas` 模板自动展开 Demo（`demo/dsl/`，12 场景，零手写状态机）：**
+  - 模板：`demo/dsl/templates/Demo.Dsl.CoroWorkflows.coro.pas` → 持久复用展开文件 `demo/dsl/gen/Demo.Dsl.CoroWorkflows.pas`。
+  - **Delphi VCL：** `demo/dsl/vcl/CoroDslVcl.dpr`
+  - **Delphi FMX：** `demo/dsl/fmx/CoroDslFmx.dpr`
+  - **Lazarus 4.8 LCL：** `demo/dsl/lazarus/CoroDslLaz.lpi`（已内置 `<ExecuteBefore>` 自动调用 `tools/coro-prebuild.bat`）。
+- 所有 GUI Demo 均支持自动化命令行参数：`--locale=en|zh_CN`、`--run-all-and-exit`、`--out=<report.txt>`、`--sqlite=<path\to\sqlite3.dll>`。
 
 ## 当前里程碑
 

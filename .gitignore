@@ -38,3 +38,5 @@ build/
 dist/
 compiler/bin/
 compiler/lib/
+demo/dsl/lazarus/lib/
+demo/dsl/lazarus/backup/
