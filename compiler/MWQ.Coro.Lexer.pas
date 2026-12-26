@@ -325,7 +325,7 @@ end;
 
 procedure TCoroLexer.ScanCurlyComment(ADiags: TCoroDiagList);
 var
-  LStartLine, LStartCol: Integer;
+  LStartLine, LStartCol, LBodyStart, LBodyEnd: Integer;
   LBody: string;
   LCh: Char;
   LIsDirective: Boolean;
@@ -336,46 +336,47 @@ begin
   LIsDirective := (PeekChar = '$');
   if LIsDirective then
     NextChar; // consume '$'
-  LBody := '';
+  LBodyStart := FPos;
   while FPos <= FLen do
   begin
+    LBodyEnd := FPos;
     LCh := NextChar;
     if LCh = '}' then
     begin
+      LBody := Copy(FSource, LBodyStart, LBodyEnd - LBodyStart);
       if LIsDirective then
         HandleDirective(LBody, LStartLine, LStartCol, ADiags)
       else if IsActive and (Pos('@coroutine', LowerCase(LBody)) > 0) then
         AddMarker(LStartLine, LStartCol);
       Exit;
     end;
-    LBody := LBody + LCh;
   end;
   ADiags.AddError(FFileName, LStartLine, LStartCol, 'CORO010', 'Unterminated comment or directive.');
 end;
 
 procedure TCoroLexer.ScanParenStarComment;
 var
-  LStartLine, LStartCol: Integer;
+  LStartLine, LStartCol, LBodyStart, LBodyEnd: Integer;
   LBody: string;
-  LCh: Char;
 begin
   LStartLine := FLine;
   LStartCol := FCol;
   NextChar; // '('
   NextChar; // '*'
-  LBody := '';
+  LBodyStart := FPos;
   while FPos <= FLen do
   begin
     if (PeekChar = '*') and (PeekChar(1) = ')') then
     begin
+      LBodyEnd := FPos;
       NextChar;
       NextChar;
+      LBody := Copy(FSource, LBodyStart, LBodyEnd - LBodyStart);
       if IsActive and (Pos('@coroutine', LowerCase(LBody)) > 0) then
         AddMarker(LStartLine, LStartCol);
       Exit;
     end;
-    LCh := NextChar;
-    LBody := LBody + LCh;
+    NextChar;
   end;
 end;
 
@@ -389,23 +390,21 @@ end;
 
 procedure TCoroLexer.ScanString(AStartLine, AStartCol, AStartOff: Integer; ADiags: TCoroDiagList);
 var
-  LText: string;
   LCh: Char;
 begin
-  LText := '';
   while True do
   begin
     if PeekChar = '''' then
     begin
-      LText := LText + NextChar;
+      NextChar;
       while FPos <= FLen do
       begin
         LCh := PeekChar;
         if LCh = '''' then
         begin
-          LText := LText + NextChar;
+          NextChar;
           if PeekChar = '''' then
-            LText := LText + NextChar
+            NextChar
           else
             Break;
         end
@@ -416,78 +415,75 @@ begin
           Break;
         end
         else
-          LText := LText + NextChar;
+          NextChar;
       end;
     end
     else if PeekChar = '#' then
     begin
-      LText := LText + NextChar;
+      NextChar;
       if PeekChar = '$' then
       begin
-        LText := LText + NextChar;
+        NextChar;
         while IsHexDigit(PeekChar) do
-          LText := LText + NextChar;
+          NextChar;
       end
       else
       begin
         while IsDigit(PeekChar) do
-          LText := LText + NextChar;
+          NextChar;
       end;
     end
     else
       Break;
   end;
+  // Slice directly from FSource to preserve multi-byte UTF-8 sequences verbatim on FPC and Delphi.
   if IsActive then
-    AddToken(tkString, LText, AStartLine, AStartCol, AStartOff, FLine, FCol, FPos);
+    AddToken(tkString, Copy(FSource, AStartOff, FPos - AStartOff),
+      AStartLine, AStartCol, AStartOff, FLine, FCol, FPos);
 end;
 
 procedure TCoroLexer.ScanNumber(AStartLine, AStartCol, AStartOff: Integer);
-var
-  LText: string;
 begin
-  LText := '';
   while IsDigit(PeekChar) do
-    LText := LText + NextChar;
+    NextChar;
   if (PeekChar = '.') and (PeekChar(1) <> '.') and IsDigit(PeekChar(1)) then
   begin
-    LText := LText + NextChar;
+    NextChar;
     while IsDigit(PeekChar) do
-      LText := LText + NextChar;
+      NextChar;
   end;
   if (PeekChar = 'e') or (PeekChar = 'E') then
   begin
-    LText := LText + NextChar;
+    NextChar;
     if (PeekChar = '+') or (PeekChar = '-') then
-      LText := LText + NextChar;
+      NextChar;
     while IsDigit(PeekChar) do
-      LText := LText + NextChar;
+      NextChar;
   end;
   if IsActive then
-    AddToken(tkNumber, LText, AStartLine, AStartCol, AStartOff, FLine, FCol, FPos);
+    AddToken(tkNumber, Copy(FSource, AStartOff, FPos - AStartOff),
+      AStartLine, AStartCol, AStartOff, FLine, FCol, FPos);
 end;
 
 procedure TCoroLexer.ScanHexNumber(AStartLine, AStartCol, AStartOff: Integer);
-var
-  LText: string;
 begin
-  LText := NextChar; // '$'
+  NextChar; // '$'
   while IsHexDigit(PeekChar) do
-    LText := LText + NextChar;
+    NextChar;
   if IsActive then
-    AddToken(tkNumber, LText, AStartLine, AStartCol, AStartOff, FLine, FCol, FPos);
+    AddToken(tkNumber, Copy(FSource, AStartOff, FPos - AStartOff),
+      AStartLine, AStartCol, AStartOff, FLine, FCol, FPos);
 end;
 
 procedure TCoroLexer.ScanIdentOrKeyword(AStartLine, AStartCol, AStartOff: Integer);
-var
-  LText: string;
 begin
-  LText := '';
   if PeekChar = '&' then
-    LText := NextChar;
+    NextChar;
   while IsIdentPart(PeekChar) do
-    LText := LText + NextChar;
+    NextChar;
   if IsActive then
-    AddToken(tkIdent, LText, AStartLine, AStartCol, AStartOff, FLine, FCol, FPos);
+    AddToken(tkIdent, Copy(FSource, AStartOff, FPos - AStartOff),
+      AStartLine, AStartCol, AStartOff, FLine, FCol, FPos);
 end;
 
 procedure TCoroLexer.ScanSymbol(AStartLine, AStartCol, AStartOff: Integer);

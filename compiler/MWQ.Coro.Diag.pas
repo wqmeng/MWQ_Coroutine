@@ -320,17 +320,25 @@ const
 var
   LNormalized: string;
   LStream: TFileStream;
-  LUtf8: UTF8String;
+  {$IFNDEF FPC}
+  LBytes: TBytes;
+  {$ENDIF}
 begin
   LNormalized := StringReplace(AContent, #13#10, #10, [rfReplaceAll]);
   LNormalized := StringReplace(LNormalized, #13, #10, [rfReplaceAll]);
   LNormalized := StringReplace(LNormalized, #10, #13#10, [rfReplaceAll]);
-  LUtf8 := UTF8String(LNormalized);
   LStream := TFileStream.Create(AFileName, fmCreate);
   try
     LStream.WriteBuffer(UTF8_BOM[0], 3);
-    if Length(LUtf8) > 0 then
-      LStream.WriteBuffer(LUtf8[1], Length(LUtf8));
+    {$IFDEF FPC}
+    // FPC strings in this tool carry raw UTF-8 bytes directly without ACP conversion.
+    if Length(LNormalized) > 0 then
+      LStream.WriteBuffer(LNormalized[1], Length(LNormalized));
+    {$ELSE}
+    LBytes := TEncoding.UTF8.GetBytes(LNormalized);
+    if Length(LBytes) > 0 then
+      LStream.WriteBuffer(LBytes[0], Length(LBytes));
+    {$ENDIF}
   finally
     LStream.Free;
   end;
@@ -356,7 +364,13 @@ begin
   if (LLen >= 3) and (LBytes[0] = $EF) and (LBytes[1] = $BB) and (LBytes[2] = $BF) then
     LStart := 3;
   if LLen > LStart then
-    SetString(LText, PAnsiChar(@LBytes[LStart]), LLen - LStart)
+  begin
+    {$IFDEF FPC}
+    SetString(LText, PAnsiChar(@LBytes[LStart]), LLen - LStart);
+    {$ELSE}
+    LText := TEncoding.UTF8.GetString(LBytes, LStart, LLen - LStart);
+    {$ENDIF}
+  end
   else
     LText := '';
   LText := StringReplace(LText, #13#10, #10, [rfReplaceAll]);
