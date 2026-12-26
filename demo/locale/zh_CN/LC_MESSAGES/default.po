@@ -73,6 +73,12 @@ msgstr "内存流（复制与定位）"
 msgid "JSON (Serialize & Parse)"
 msgstr "JSON（序列化与解析）"
 
+msgid "JSON (Zero-Alloc UTF-8 Pointer)"
+msgstr "JSON（零分配 UTF-8 指针）"
+
+msgid "JSON (Neslib.Json)"
+msgstr "JSON（Neslib.Json）"
+
 msgid "SVG (Generate, Save & Load)"
 msgstr "SVG（生成、读写与显示）"
 

@@ -12,6 +12,10 @@ type
     dsFileIo,
     dsStream,
     dsJson,
+    dsJsonFast,
+    {$IFDEF USE_NESLIB_JSON}
+    dsJsonNeslib,
+    {$ENDIF}
     dsSvg,
     dsZlib,
     dsCrypto,
@@ -93,6 +97,10 @@ begin
     dsFileIo: Result := 'File I/O (Concurrent Read/Write)';
     dsStream: Result := 'Stream (Memory Copy & Seek)';
     dsJson: Result := 'JSON (Serialize & Parse)';
+    dsJsonFast: Result := 'JSON (Zero-Alloc UTF-8 Pointer)';
+    {$IFDEF USE_NESLIB_JSON}
+    dsJsonNeslib: Result := 'JSON (Neslib.Json)';
+    {$ENDIF}
     dsSvg: Result := 'SVG (Generate, Save & Load)';
     dsZlib: Result := 'Compression (ZLib Round-Trip)';
     dsCrypto: Result := 'Encryption (AES-256-CBC BCrypt)';

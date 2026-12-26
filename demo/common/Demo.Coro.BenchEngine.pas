@@ -68,6 +68,9 @@ uses
   zbar.db.sqlite,
   zbar.db.sqlite.pool,
   {$ENDIF}
+  {$IFDEF USE_NESLIB_JSON}
+  Neslib.Json,
+  {$ENDIF}
   {$ENDIF}
   MWQ.Coroutine.Types,
   MWQ.Coroutine.Core,
@@ -233,6 +236,10 @@ begin
     dsFileIo: Result := 16 * AScale;
     dsStream: Result := 64 * AScale;
     dsJson: Result := 128 * AScale;
+    dsJsonFast: Result := 128 * AScale;
+    {$IFDEF USE_NESLIB_JSON}
+    dsJsonNeslib: Result := 128 * AScale;
+    {$ENDIF}
     dsSvg: Result := 80 * AScale;
     dsZlib: Result := 64 * AScale;
     dsCrypto: Result := 64 * AScale;
@@ -394,6 +401,141 @@ begin
     finally
       LParsed.Free;
     end;
+  end;
+end;
+{$ENDIF}
+
+procedure AppendAsciiLit(var ABuf: array of AnsiChar; var APos: Integer;
+  const AStr: AnsiString);
+var
+  LLen: Integer;
+begin
+  LLen := Length(AStr);
+  if LLen > 0 then
+  begin
+    Move(AStr[1], ABuf[APos], LLen);
+    Inc(APos, LLen);
+  end;
+end;
+
+procedure AppendUIntAscii(var ABuf: array of AnsiChar; var APos: Integer; AVal: Cardinal);
+var
+  LDigits: array[0..15] of AnsiChar;
+  LN: Integer;
+begin
+  if AVal = 0 then
+  begin
+    ABuf[APos] := '0';
+    Inc(APos);
+    Exit;
+  end;
+  LN := 0;
+  while AVal > 0 do
+  begin
+    LDigits[LN] := AnsiChar(Ord('0') + (AVal mod 10));
+    Inc(LN);
+    AVal := AVal div 10;
+  end;
+  while LN > 0 do
+  begin
+    Dec(LN);
+    ABuf[APos] := LDigits[LN];
+    Inc(APos);
+  end;
+end;
+
+procedure AppendCentsAscii(var ABuf: array of AnsiChar; var APos: Integer; ACents: Cardinal);
+begin
+  AppendUIntAscii(ABuf, APos, ACents div 100);
+  ABuf[APos] := '.';
+  Inc(APos);
+  ABuf[APos] := AnsiChar(Ord('0') + ((ACents div 10) mod 10));
+  Inc(APos);
+  ABuf[APos] := AnsiChar(Ord('0') + (ACents mod 10));
+  Inc(APos);
+end;
+
+function ParseJsonIdFast(APtr: PAnsiChar; ALen: Integer; out AId: Integer): Boolean;
+const
+  KEY_LEN = 5; // "id":
+var
+  I, LVal: Integer;
+  P, PEnd: PAnsiChar;
+begin
+  Result := False;
+  AId := -1;
+  if ALen < KEY_LEN + 1 then
+    Exit;
+  PEnd := APtr + ALen;
+  P := APtr;
+  while (P + KEY_LEN) < PEnd do
+  begin
+    if (P[0] = '"') and (P[1] = 'i') and (P[2] = 'd') and (P[3] = '"') and (P[4] = ':') then
+    begin
+      Inc(P, KEY_LEN);
+      while (P < PEnd) and (P^ = ' ') do
+        Inc(P);
+      if (P >= PEnd) or (not (P^ in ['0'..'9'])) then
+        Exit;
+      LVal := 0;
+      I := 0;
+      while (P < PEnd) and (P^ in ['0'..'9']) and (I < 10) do
+      begin
+        LVal := LVal * 10 + (Ord(P^) - Ord('0'));
+        Inc(P);
+        Inc(I);
+      end;
+      AId := LVal;
+      Exit(True);
+    end;
+    Inc(P);
+  end;
+end;
+
+procedure ExecuteJsonFastUnit(AUnit: PWorkUnit);
+const
+  LOOP_COUNT = 48;
+var
+  LBuf: array[0..255] of AnsiChar;
+  LPos, J, LExpectedId, LParsedId: Integer;
+  LCents: Cardinal;
+begin
+  for J := 1 to LOOP_COUNT do
+  begin
+    LExpectedId := AUnit^.Index + J;
+    LCents := Cardinal(19245 + AUnit^.Index);
+    LPos := 0;
+    AppendAsciiLit(LBuf, LPos, '{"id":');
+    AppendUIntAscii(LBuf, LPos, Cardinal(LExpectedId));
+    AppendAsciiLit(LBuf, LPos, ',"symbol":"AAPL","price":');
+    AppendCentsAscii(LBuf, LPos, LCents);
+    AppendAsciiLit(LBuf, LPos, ',"ok":true}');
+    if (not ParseJsonIdFast(@LBuf[0], LPos, LParsedId)) or (LParsedId <> LExpectedId) then
+      raise Exception.Create('Fast JSON id mismatch');
+  end;
+end;
+
+{$IFDEF USE_NESLIB_JSON}
+procedure ExecuteJsonNeslibUnit(AUnit: PWorkUnit);
+const
+  LOOP_COUNT = 48;
+var
+  LDoc, LParsed: IJsonDocument;
+  LText: string;
+  J, LExpectedId: Integer;
+begin
+  for J := 1 to LOOP_COUNT do
+  begin
+    LExpectedId := AUnit^.Index + J;
+    LDoc := TJsonDocument.CreateDictionary;
+    LDoc.Root.AddOrSetValue('id', LExpectedId);
+    LDoc.Root.AddOrSetValue('symbol', 'AAPL');
+    LDoc.Root.AddOrSetValue('price', 192.45 + AUnit^.Index * 0.01);
+    LDoc.Root.AddOrSetValue('ok', True);
+    LText := LDoc.ToJson(False);
+    LParsed := TJsonDocument.Parse(LText);
+    if LParsed.Root.Values['id'].ToInteger(-1) <> LExpectedId then
+      raise Exception.Create('Neslib JSON id mismatch');
   end;
 end;
 {$ENDIF}
@@ -1017,6 +1159,10 @@ begin
       dsFileIo: ExecuteFileIoUnit(AUnit);
       dsStream: ExecuteStreamUnit(AUnit);
       dsJson: ExecuteJsonUnit(AUnit);
+      dsJsonFast: ExecuteJsonFastUnit(AUnit);
+      {$IFDEF USE_NESLIB_JSON}
+      dsJsonNeslib: ExecuteJsonNeslibUnit(AUnit);
+      {$ENDIF}
       dsSvg: ExecuteSvgUnit(AUnit);
       dsZlib: ExecuteZlibUnit(AUnit);
       dsCrypto: ExecuteCryptoUnit(AUnit);

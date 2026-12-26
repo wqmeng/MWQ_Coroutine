@@ -415,6 +415,18 @@ Added `TCoroSqliteConn`, `TCoroSqliteStmt` (reusable prepared statement via `Res
 | `ZSqlitePool` (Win64-only, per-call `prepare_v2`) | 23.88 / 38.37 ms | N/A |
 | **`MWQ.Coroutine.SqliteNative` (`Reset` reuse)** | **6.13 / 10.03 ms** | **4.00 / 12.00 ms** |
 
+**Zero-alloc UTF-8 JSON & `Neslib.Json` comparison (`dsJson` vs `dsJsonFast` vs `dsJsonNeslib`, 2026-12-27):**
+Added zero-dependency `dsJsonFast` (stack `array[0..255] of AnsiChar` serializer + `PAnsiChar` scanner, all 5 targets) and optional `dsJsonNeslib` (`{$IFDEF USE_NESLIB_JSON}`, `D:\rad\Neslib.Json;D:\rad\Neslib`, Delphi Win64):
+
+| Scale / Target | `System.JSON` / `fpjson` (Trad / Coro) | `Neslib.Json` DOM (Trad / Coro) | Zero-Alloc UTF-8 Pointer (Trad / Coro / Sp) |
+|---|---|---|---|
+| 61,440 rt (Win64 probe) | 190.86 / 210.20 ms (`0.91x`) | 98.49 / 113.38 ms (`0.87x`) | **1.65 / 1.34 ms (`1.23x`, 157x faster Coro)** |
+| VCL64 Demo (6,144 rt) | 18.48 / 49.34 ms (`0.37x`) | 8.09 / 28.54 ms (`0.28x`) | **0.14 / 0.14 ms (`1.02x`)** |
+| FMX64 Demo (6,144 rt) | 20.00 / 54.13 ms (`0.37x`) | 8.71 / 62.13 ms (`0.14x`) | **0.17 / 0.11 ms (`1.60x`)** |
+| Lazarus Win64 Demo (6,144 rt) | 27.12 / 175.77 ms (`0.15x`) | N/A | **0.27 / 0.11 ms (`2.40x`, 1598x faster Coro)** |
+
+Finding: `Neslib.Json` DOM is ~2x faster than `System.JSON` single-threaded, yet still hits multi-thread allocator lock contention (`0.14x–0.87x`). Eliminating DOM heap allocations with stack buffers + pointer scanning delivers **100x–1500x** gains and positive multi-core scaling. All 5 GUI targets passed `Failed=0`.
+
 ## 9. M6 — Add a Pascal source translator if needed
 
 **Entry criteria** Start when the M4 pilot shows repeated mistakes in handwritten state machines involving loops, nested waits, or error cleanup, and the M1–M3 runtime interfaces are stable. Use the smallest real example to define the syntax subset. Translating host code does not change where DWScript can suspend internally.

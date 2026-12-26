@@ -73,6 +73,12 @@ msgstr "Stream (Memory Copy & Seek)"
 msgid "JSON (Serialize & Parse)"
 msgstr "JSON (Serialize & Parse)"
 
+msgid "JSON (Zero-Alloc UTF-8 Pointer)"
+msgstr "JSON (Zero-Alloc UTF-8 Pointer)"
+
+msgid "JSON (Neslib.Json)"
+msgstr "JSON (Neslib.Json)"
+
 msgid "SVG (Generate, Save & Load)"
 msgstr "SVG (Generate, Save & Load)"
 

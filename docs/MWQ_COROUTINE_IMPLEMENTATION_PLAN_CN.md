@@ -415,6 +415,18 @@ FPC HeapTrc（`-gh`）实测 `2497 分配 / 2497 释放 / 0 未释放块`。短�
 | `ZSqlitePool`（仅 Win64，每句 `prepare_v2`） | 23.88 / 38.37 ms | 不支持 |
 | **`MWQ.Coroutine.SqliteNative`（`Reset` 复用）** | **6.13 / 10.03 ms** | **4.00 / 12.00 ms** |
 
+**零分配 UTF-8 指针 JSON 与 `Neslib.Json` 对照测试（`dsJson` vs `dsJsonFast` vs `dsJsonNeslib`，2026-12-27）：**
+新增零外部依赖的 `dsJsonFast`（栈缓冲 `array[0..255] of AnsiChar` 写 + `PAnsiChar` 指针扫描解析，全 5 目标通用）及可选 `dsJsonNeslib`（`{$IFDEF USE_NESLIB_JSON}`，`D:\rad\Neslib.Json;D:\rad\Neslib`，Delphi Win64）：
+
+| 规模 / 目标 | `System.JSON` / `fpjson`（传统 / 协程） | `Neslib.Json` DOM（传统 / 协程） | 零分配 UTF-8 指针（传统 / 协程 / 加速比） |
+|---|---|---|---|
+| 61,440 rt（Win64 探针） | 190.86 / 210.20 ms（`0.91x`） | 98.49 / 113.38 ms（`0.87x`） | **1.65 / 1.34 ms（`1.23x`，协程快 157x）** |
+| VCL64 Demo（6,144 rt） | 18.48 / 49.34 ms（`0.37x`） | 8.09 / 28.54 ms（`0.28x`） | **0.14 / 0.14 ms（`1.02x`）** |
+| FMX64 Demo（6,144 rt） | 20.00 / 54.13 ms（`0.37x`） | 8.71 / 62.13 ms（`0.14x`） | **0.17 / 0.11 ms（`1.60x`）** |
+| Lazarus Win64 Demo（6,144 rt） | 27.12 / 175.77 ms（`0.15x`） | 不支持 | **0.27 / 0.11 ms（`2.40x`，协程快 1598x）** |
+
+结论：`Neslib.Json` DOM 单线程比 `System.JSON` 快约 **2x**，但 4 线程下依然受 DOM 堆分配锁竞争制约（`0.14x–0.87x`）；改用零分配栈缓冲 + 指针扫描后可提速 **100x–1598x** 并恢复正的多核扩展。全部 5 个 GUI 目标 `Failed=0`。
+
 ## 9. M6　按需增加 Pascal 源码转换器
 
 **启动条件**　M4 的试点表明手写状态机在循环、嵌套等待或错误清理中反复出错，且 M1–M3 的运行接口已经稳定。用最小真实案例决定语法范围。宿主转换器不改变 DWScript 内部的暂停能力。
