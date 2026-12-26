@@ -1,12 +1,16 @@
-# MWQ.Coroutine 无栈协程与 TradeHub 策略接入实施计划
+# MWQ.Coroutine 通用无栈协程库实施计划
 
-> 2026-12-26 · 已完成设计复核、文档审核与二次复评修订，实施尚未开始。执行时按 M1 到 M6 逐项勾选，每项先写失败用例，再实现并记录验证结果。需要按任务推进时可使用 `executing-plans`。
+> **当前进度**　已完成设计复核、文档审核与二次复评修订，M1 待启动。第 10.1 节记录的是独立探针结果。
+>
+> **维护约定**　自 2026-12-26 起，协程库的开发进度、验收结果与计划修订统一维护在本仓库的这份文档中。TradeHub 原计划已归档，迁入时的完整原文见提交 `8c4eea1`。
 
-**目标**　在 Delphi 和 Lazarus/FPC 之间共用一套无栈调度内核。TradeHub 保留现有 DWScript 脚本、策略执行顺序、资金和持仓语义，逐步把任务之间的等待交给调度器。
+按里程碑推进，按需使用 `executing-plans`。每项先写失败用例，再实现并记录验证结果，验收通过后勾选对应任务。修订计划时，在本仓库的 Git 提交说明中记录原因和影响范围。
 
-**架构**　每个调度器由一个所属线程驱动。工作线程继续通过 `MWQ.ThreadPool` 执行完整业务任务，完成后向所属调度器投递事件。第二阶段根据真实业务需求，把受限的 Pascal 协程语法转换成同一套运行库可执行的状态机。
+**目标**　在 Delphi 和 Lazarus/FPC 之间共用一套无栈调度内核。应用按需接入线程池、文件、网络和数据库。核心与共同测试可在没有 TradeHub、MWQ_StockPack 和 MWQ_ThreadPool 的环境中独立构建、运行。
 
-**验证基线**　Delphi 13 DCC32 / DCC64 37.0、FPC 3.2.2 Win32 Delphi 模式。核心测试使用普通 Pascal 断言，TradeHub 集成测试使用现有 DUnitX 工程。Lazarus IDE、其他目标平台和实际策略回放单独验收。
+**架构**　每个调度器由一个所属线程驱动。外部执行器通过适配器接收工作，完成后向所属调度器投递事件。第二阶段根据真实业务需求，把受限的 Pascal 协程语法转换成同一套运行库可执行的状态机。
+
+**验证基线**　Delphi 13 DCC32 / DCC64 37.0、FPC 3.2.2 Win32 Delphi 模式。核心测试使用普通 Pascal 断言。Lazarus IDE、其他目标平台、可选适配器和宿主集成分别验收。
 
 ---
 
@@ -16,16 +20,18 @@
 |---|---|---|
 | 第一阶段 M1 | 单线程调度、帧、句柄、定时器、模拟时钟 | 三个编译目标都能运行相同测试，过期唤醒无效，资源只释放一次 |
 | 第一阶段 M2 | Future、组合等待、超时、取消、错误传播 | 任意完成顺序下，每次等待只恢复一次，每个任务只有一个终态 |
-| 第一阶段 M3 | 跨线程投递、线程池适配、I/O 接入约束、停机和统计 | 阻塞任务不拖停调度，拒绝入队、取消、清队及迟到回调都能收尾 |
-| 第一阶段 M4 | 数据就绪等待试点、完整策略任务接入 | 同一批沙箱数据逐事件对照一致，且能安全切回旧路径 |
+| 第一阶段 M3 | 跨线程投递、I/O 接入约束、停机和统计，单独验证可选线程池适配器 | 阻塞任务不拖停调度，拒绝入队、取消、清队及迟到回调都能收尾 |
+| 第一阶段 M4 | TradeHub 宿主试点，验证数据就绪等待及完整策略任务接入 | 同一批沙箱数据逐事件对照一致，且能安全切回旧路径 |
 | 第一阶段 M5 | 性能评估及按需优化 | 记录延迟、占用和吞吐量，只有可复现的瓶颈才引入复杂内存池 |
 | 第二阶段 M6 | 可选的 Pascal 源码转换器 | 生成代码与手写状态机的事件轨迹一致，错误可定位到源文件 |
 
 **第一阶段可以独立交付。** 先完成可复用运行库和一条真实业务路径。第一版不做有栈切换、工作窃取、通用协程局部变量字典、DWScript 内核改造或脚本替换。只要手写状态机易于维护，就可以暂缓 M6。
 
-## 2. 现状与接入约束
+## 2. TradeHub 试点与可选适配器的接入约束
 
-核查基线原为 TradeHub `75a1246`、MWQ_StockPack `8a20706` 和 MWQ_ThreadPool `26066d9`；2026-12-26 文档审核时仓库当前 HEAD 为 TradeHub `98aaf83`、MWQ_StockPack `9b124df`、MWQ_ThreadPool `26066d9`、MWQ_MiscPack `5c48fcd`（已复核 `FMX.SymbolProvider.pas` 第 7.1 节行号与 `MWQ.ThreadPool.Common.pas`）。下表的行号用于定位当时的源码，实施前按符号复核当前分支。两个依赖仓库与 TradeHub 同级。
+TradeHub 是首个宿主试点。该试点通过 `MWQ.ThreadPool` 执行完整业务任务，保留现有 DWScript 脚本、策略执行顺序、资金和持仓语义，使用宿主的 DUnitX 工程验收。试点涉及的股票、账户、回放和界面规则由宿主实现。
+
+核查基线原为 TradeHub `75a1246`、MWQ_StockPack `8a20706` 和 MWQ_ThreadPool `26066d9`；2026-12-26 文档审核时仓库当前 HEAD 为 TradeHub `98aaf83`、MWQ_StockPack `9b124df`、MWQ_ThreadPool `26066d9`、MWQ_MiscPack `5c48fcd`（已复核 `FMX.SymbolProvider.pas` 第 7.1 节行号与 `MWQ.ThreadPool.Common.pas`）。下表的行号用于定位当时的源码，实施前按符号复核当前分支。
 
 | 仓库与源码位置 | 已核对的行为 | 实施约束 |
 |---|---|---|
@@ -37,11 +43,11 @@
 | MWQ_ThreadPool `src/MWQ.ThreadPool.Common.pas` 693–748、1055–1079、1457–1476 | 非零 `Task.Key` 加互斥锁。`FSuccess := FFunc()` 表示工作是否成功。Worker 循环（700–728）在持有键锁期间同步执行 `Sleep(BackoffMs(LRetry))` 重试；736 行在 `trFailed` 时仍递增 `Completed`；738 行 `DoTaskFinished` 早于 `LeaveKey`（742）、`Task.Cleanup`（744）与 `LeaveKind`（748）触发 | 任务成功与策略信号分开传递；适配器默认 `CanRetry = False`（退避交回协程定时器）；成败统计以适配器自身终态为准。完成回调只投递消息，不内联恢复协程，且同键/同配额立即再提交要容忍旧锁与配额释放窗口 |
 | 同一单元 1201–1216、1250–1301、1370–1400、2123–2156、2198–2254 | 暂停接收时 `Enqueue`（1257）直接返回，限流且 `FDropTaskOnThrottle` 为真时（1294–1299）静默丢弃；停机时 `DoTaskFinished`（1210）直接返回。`_Stop(Wait)`（2198–2254）仅在 `Wait=True` 时等待 Worker 并清空 `FQueues` / `FQuotaQueues`（且在持有 `FQueueLocks[P]` / `FQuotaCS` 期间释放任务接口），而 `Wait=False` 仍会置 `FStopped := True`，导致后续再次调用 `Stop(True)` 直接退出。`_CancelByOwner`（2123–2156）仅遍历 `FQueues`，不遍历 `FQuotaQueues` | `EnqueueProc` 返回不能证明任务已被接收。适配器禁止依赖 `Stop(False)`、`CancelByOwner` 或任务析构证明所有请求已退出，须维护独立在途跟踪表；析构兜底不得同步进入 Scheduler 或再次获取线程池锁 |
 
-相关项目文档包括 [DWScript 交易脚本指南](../client/docs/dwscript-trading-script-guide.md)、[沙箱数据库隔离](../client/docs/sandbox-database-isolation.md)、[TradeHub MCP 接口](../client/docs/tradehub-mcp.md) 和 [Bar 缓存与生命周期](BAR_CACHE_AND_DATA_LIFECYCLE_PLAN.md)。
+以下资料位于外部 TradeHub 仓库。两个仓库放在同一父目录时，可直接打开 [DWScript 交易脚本指南](../../TradeHub/client/docs/dwscript-trading-script-guide.md)、[沙箱数据库隔离](../../TradeHub/client/docs/sandbox-database-isolation.md)、[TradeHub MCP 接口](../../TradeHub/client/docs/tradehub-mcp.md) 和 [Bar 缓存与生命周期](../../TradeHub/docs/BAR_CACHE_AND_DATA_LIFECYCLE_PLAN.md)。
 
 ## 3. 模块边界与执行路径
 
-建议在与 TradeHub 同级的独立项目 `MWQ_Coroutine/` 中放置通用运行库。以下是拟新增的文件布局，当前尚未创建。通用库不反向引用 TradeHub 或 StockPack。
+以下路径均相对于 `MWQ_Coroutine` 仓库根目录。通用库不反向引用 TradeHub 或 StockPack。宿主代码留在对应项目中。
 
 | 路径（相对 MWQ_Coroutine） | 职责 |
 |---|---|
@@ -54,6 +60,8 @@
 | `compiler/MWQ.Coroutine.Compiler.dpr`、`compiler/tests/` | M6 才创建的独立转换工具及样例 |
 
 核心仅使用两套编译器共用的 Pascal 语法、RTL、普通函数指针或 `of object`。核心不依赖 Spring、LogBridge、匿名方法、DWScript、界面框架、系统 Fiber 或汇编。FPC 先用同步假执行器验证接口，按实际需要另接工作线程后端。
+
+下图以 TradeHub 为例，展示可选线程池适配器如何把完成消息送回调度器。
 
 ```text
 行情、数据到达、取消、定时器
@@ -97,7 +105,7 @@ PostgreSQL、MySQL、Firebird 按实际驱动及版本核对异步能力，分�
 可能重入递归锁，也可能被非递归锁阻塞。需要跨暂停点串行时，优先使用所属调度器的排队机制。
 禁止在 `Resume` 内用 `TThread.Sleep`、阻塞式 `WaitFor` 或 `Acquire` 等待资源。
 
-**项目接入点。** 以下为 I/O 复核时的版本。沿用原有任务及资源管理入口，避免重复排队。
+**TradeHub 接入点。** 以下为 I/O 复核时的版本。沿用原有任务及资源管理入口，避免重复排队。
 
 | 源码位置 | 已核对的行为与接入要求 |
 |---|---|
@@ -228,9 +236,9 @@ end;
 - [ ] **检查栈深度。** 串联大量立即完成的子任务，记录恢复调用深度。用就绪队列迭代驱动，禁止子任务完成时递归调用父任务。
 - [ ] **区分外部副作用。** 等待超时或取消后，文件写入、数据库提交或订单仍可能成功。保留请求 ID，由原业务模块核对实际结果。未确认前不自动重试有副作用的操作。
 
-## 6. M3　接入 MWQ.ThreadPool 并验证停机
+## 6. M3　验证跨线程投递、停机与可选的 MWQ.ThreadPool 适配器
 
-**改动范围**　Inbox、Stats、ThreadPool 适配器和 `tests/delphi/Test.Coro.ThreadPool.pas`。若现有提交接口无法反馈接收情况，在 `MWQ_ThreadPool/src/MWQ.ThreadPool.Common.pas` 增加兼容的可确认提交路径，保留已有调用方式。
+**改动范围**　Inbox 和 Stats 在核心中实现，先用假执行器运行共同测试。Delphi 的可选集成包括 ThreadPool 适配器和 `tests/delphi/Test.Coro.ThreadPool.pas`。若现有提交接口无法反馈接收情况，在 `MWQ_ThreadPool/src/MWQ.ThreadPool.Common.pas` 增加兼容的可确认提交路径，保留已有调用方式。
 
 - [ ] **先用假执行器制造失败。** 模拟入队拒绝、接收后未启动、任务异常、重复回调、停机清队和停机后迟到完成。每个已创建的 Future 都要进入唯一终态。
 - [ ] **落实接收契约。** 提交前登记请求 ID、等待令牌及完成端点。明确区分已接收、已拒绝和已撤销。提交异常或拒绝时立即撤销登记并终结 Future。已接收但未执行的工作也要有独立的撤销路径（如请求跟踪表 + 任务对象释放兜底），不能只依赖任务体内的 `finally`、全局 `OnTaskFinished`、`Stop(False)` 或 `_CancelByOwner`（后者不遍历 `FQuotaQueues`）。任务析构兜底仅投递轻量完成消息/标记，禁止同步进入 Scheduler 或再次获取线程池锁。
@@ -239,6 +247,8 @@ end;
 - [ ] **管理在途工作与 Inbox 分阶段策略。** 第一版 Inbox 采用短锁保护，已接收任务预留完成通知节点/槽位；锁内禁止调用用户代码、析构业务对象及等待空位（允许短暂锁竞争，保证已接收请求的终态通知不丢失）。不提前承诺严格无锁或 Wait-Free；M5 压测确认队列锁成为瓶颈后，再评估现有的 `MWQ_MiscPack/src/Pool/MWQ.Pool.VyukovMPSCQueue.pas`（含 FPC 兼容、内存屏障、多平台及停机回收）。请求持有自身的租约和投递端点，工作线程不解引用已取消的 Frame。逻辑超时后，底层任务仍可能使用资源。直到任务真正退出或确认未运行，才能回收工作侧资源。
 - [ ] **验证退出次序。** 停止新提交 → 解除等待并取消自有工作 → 保持收件端可用并处理在途完成 → 对未执行请求逐一收尾 → 确认无在途回调 → 释放端点与调度器。适配器只停止自有任务，不能擅自关闭共享线程池。
 - [ ] **输出只读统计。** 记录活跃帧、各类等待、队列深度、定时器数、在途请求、拒绝、迟到、重复完成及单步耗时。MCP 展示放在宿主侧。
+
+下表用 TradeHub 的策略信号举例，验证工作任务状态与业务结果相互独立。
 
 | 必测输入 | 工作任务状态 | 策略信号 |
 |---|---|---|
@@ -269,7 +279,7 @@ end;
 | 取消与正常完成、失败或停机竞争 | 分别覆盖取消成功及取消未赶上完成。等待只有一个结果，底层请求只收尾一次，停机后在途数为零 |
 | 隔离测试库中延迟提交，先触发等待超时，再分别提交或回滚 | 通过 Repository 独立读取并核对最终记录，无重复写入、遗留事务或占用连接 |
 
-## 7. M4　用真实策略验证零改动迁移
+## 7. M4　TradeHub 宿主试点，用真实策略验证零改动迁移
 
 **接入位置**　拟新增 `MWQ_StockPack/src/Client/MWQ.Client.StrategyCoroutine.pas`。从 `src/View/FMX.SymbolProvider.pas` 接入，在 `src/Client/MWQ.Client.TaskKinds.pas` 复用现有排队和生命周期控制。保留 `FMX.TradeExpression`、DWScript 解释器和原 `.dws` 文件。
 
