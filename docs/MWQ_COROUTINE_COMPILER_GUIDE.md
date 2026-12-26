@@ -26,28 +26,38 @@ fpc -B -Mdelphi -Fucompiler -FUout\fpc -FEout\fpc compiler\MWQ.Coroutine.Compile
 ## 2. Command-Line Reference
 
 ```text
-MWQ.Coroutine.Compiler -i <input.coro.pas> [-o <output.pas>] [-m <output.map>] [-d<DEFINE>] [--check] [--emit-line]
+Single file: MWQ.Coroutine.Compiler -i <input.coro.pas> [-o <output.pas>] [-m <output.map>] [-d<DEFINE>] [--check] [--emit-line] [--force] [--quiet]
+Batch scan:  MWQ.Coroutine.Compiler --scan <src_dir> --out-dir <gen_dir> [--map-dir <map_dir>] [-d<DEFINE>] [--emit-line] [--force] [--quiet]
 ```
 
 | Option | Required | Description |
 |---|---|---|
-| `-i <file>` | Yes | Input `.coro.pas` template file. Never include `.coro.pas` directly in the target app build. |
-| `-o <file>` | No | Output standard `.pas` unit path. Must differ from `-i`. Written as **UTF-8 with BOM + CRLF**. |
+| `-i <file>` | Single mode | Input `.coro.pas` template file. Never include `.coro.pas` directly in the target app build. |
+| `-o <file>` | Single mode | Output standard `.pas` unit path. Must differ from `-i`. Written as **UTF-8 with BOM + CRLF**. |
 | `-m <file>` | No | Optional SourceMap file mapping `<output_line> -> <src_file>:<line>:<col> state=<N>`. |
+| `--scan <dir>` | Batch mode | Recursively discover all `*.coro.pas` templates under `<dir>` (automatically skipping `--out-dir`, `--map-dir`, and any already-generated file). |
+| `--out-dir <dir>` | Batch mode | Persistent directory for generated `<UnitName>.pas` files (derived from each template's `unit <UnitName>;` header so callers simply `uses <UnitName>;`). |
+| `--map-dir <dir>` | No | Optional persistent directory for `<UnitName>.map` SourceMap files during `--scan`. |
 | `-d<NAME>` | No | Repeatable conditional define (for example `-dFPC`, `-dWIN64`, `-dDEBUG`). Controls `{$IFDEF}` / `{$IFNDEF}` / `{$ELSE}` / `{$ENDIF}`. |
 | `--check` | No | Parse and validate only without writing output files. |
 | `--emit-line` | No | Emit `{$IFNDEF FPC}{$LINE <line> "<file>"}{$ENDIF}` before lowered source statements for Delphi debugger line mapping (FPC 3.2.2 ignores `{$LINE}`). |
+| `--force` | No | Force regeneration even when the output `.pas` matches the template's FNV-1a content hash and options. |
+| `--quiet` | No | Suppress per-file `EMITTED` / `UP-TO-DATE` lines and print only errors and the final summary. |
 | `-h`, `--help` | No | Print usage text and exit with code `0`. |
 
 **Exit codes:** `0` = success, `1` = syntax/validation/overwrite error, `2` = invalid CLI arguments.
 
-**Overwrite safety:** Every generated `.pas` file starts with:
+**Incremental reuse & anti-re-expansion:** Every generated `.pas` file is saved persistently and starts with:
 
 ```pascal
 // @generated-by MWQ.Coroutine.Compiler
+// Source: MyTask.coro.pas
+// @coro-opts: defines= emit-line=1 hash=A1B2C3D4E5F60708
 ```
 
-If `-o <file>` already exists and does **not** begin with that banner, the compiler refuses to overwrite it and exits with `CORO009`.
+- **Reuse without rewriting:** Before expanding a template, the compiler checks the 64-bit FNV-1a hash of the `.coro.pas` bytes, active `-d` defines, `--emit-line` flag, and compiler binary timestamp. Unchanged templates reuse the existing `.pas` **without modifying its timestamp** (even after `git checkout` or `touch`), preventing unnecessary `.dcu`/`.ppu` recompiles.
+- **No double expansion:** `--scan` skips `--out-dir` and `--map-dir` (even when nested inside `--scan`) and ignores any file carrying `// @generated-by`. Passing an already-generated file directly via `-i` is rejected with `CORO015`.
+- **Overwrite safety:** If an output file already exists without `// @generated-by`, the compiler refuses to overwrite it (`CORO009`). Duplicate unit names under `--scan` are rejected with `CORO016`.
 
 ---
 
@@ -195,21 +205,51 @@ All errors use standard IDE-clickable format `file(line,col): error [CODE]: mess
 | `CORO012` | Cannot resolve `TCoroScheduler` or `for` loop variable type | Pass a `TCoroScheduler` parameter / `.Scheduler` input field, and declare `for` loop variables in `var`. |
 | `CORO013` | `Break` or `Continue` outside any loop | Move inside `while`, `for`, or `repeat`. |
 | `CORO014` | `Break`/`Continue`/`Exit` inside `finally`/`except`, or `Exit(value)` in a procedure | Remove illegal jumps from cleanup blocks and use bare `Exit;`. |
+| `CORO015` | Input file already starts with `// @generated-by MWQ.Coroutine.Compiler` | Point `-i` at the original `.coro.pas` template, never at a generated `.pas` file. |
+| `CORO016` | Two `.coro.pas` templates declare the same `unit <Name>;` under `--scan` | Give each `.coro.pas` template a unique Pascal unit name. |
 
 ---
 
-## 6. Build Integration Examples
+## 6. Seamless IDE Pre-Build Integration
 
-### Delphi Pre-Build Event (`Project -> Options -> Build Events`)
+Use the provided wrapper scripts (`tools/coro-prebuild.bat` on Windows, `tools/coro-prebuild.sh` on Linux/macOS) for automatic zero-touch expansion during every IDE build:
+
+- Automatically compiles and caches `compiler/bin/MWQ.Coroutine.Compiler.exe` on the first run (`dcc64` → `dcc32` → `fpc`, override with `MWQ_CORO_BUILD_TOOL`; force rebuild with `MWQ_CORO_REBUILD_COMPILER=1`).
+- Runs incremental `--scan` so unchanged templates finish in milliseconds (`0 generated, N up-to-date`) and preserve existing `.pas` files for `.dcu`/`.ppu` reuse.
+- Stops the IDE build on any error with clickable `file(line,col): error [CODE]: message` diagnostics.
+
+### 6.1 Delphi RAD Studio (`Project -> Options -> Build Events -> Pre-build events`)
+
+Set **Commands** to:
 
 ```bat
-"$(PROJECTDIR)\..\..\compiler\bin\MWQ.Coroutine.Compiler.exe" -i "$(PROJECTDIR)\src\MyTask.coro.pas" -o "$(PROJECTDIR)\gen\Gen.MyTask.pas" -m "$(PROJECTDIR)\gen\Gen.MyTask.map" --emit-line
+call "E:\git\Delphi\MWQ_Coroutine\tools\coro-prebuild.bat" "$(PROJECTDIR)\src" "$(PROJECTDIR)\gen" --map-dir "$(PROJECTDIR)\gen" --emit-line
 ```
 
-### Lazarus (`Project Options -> Compiler Commands -> Execute Before`)
+Or add directly inside `<PropertyGroup Condition="'$(Base)'!=''">` in your `.dproj`:
 
-```bat
-MWQ.Coroutine.Compiler.exe -i src\MyTask.coro.pas -o gen\Gen.MyTask.pas -m gen\Gen.MyTask.map -dFPC
+```xml
+<PreBuildEvent><![CDATA[call "E:\git\Delphi\MWQ_Coroutine\tools\coro-prebuild.bat" "$(PROJECTDIR)\src" "$(PROJECTDIR)\gen" --map-dir "$(PROJECTDIR)\gen" --emit-line]]></PreBuildEvent>
+<PreBuildEventIgnoreExitCode>False</PreBuildEventIgnoreExitCode>
 ```
 
-Add `gen` to the project unit search path and keep `*.coro.pas` excluded from the project's compiled unit list.
+### 6.2 Lazarus (`Project Options -> Compiler Options -> Compiler Commands -> Execute Before`)
+
+- **Command (Windows):**
+  ```bat
+  E:\git\Delphi\MWQ_Coroutine\tools\coro-prebuild.bat src gen --map-dir gen -dFPC
+  ```
+- **Command (Linux/macOS):**
+  ```sh
+  /path/to/MWQ_Coroutine/tools/coro-prebuild.sh src gen --map-dir gen -dFPC
+  ```
+- Check **Compile** and **Build** under **Call on** (equivalent `.lpi` snippet inside `<CompilerOptions><Other><ExecuteBefore>`):
+
+```xml
+<ExecuteBefore>
+  <Command Value="E:\git\Delphi\MWQ_Coroutine\tools\coro-prebuild.bat src gen --map-dir gen -dFPC"/>
+  <CompileReasons Run="False"/>
+</ExecuteBefore>
+```
+
+Add `gen` to the project unit search path (`-U` / `-Fu`) and keep `*.coro.pas` out of the compiled project unit list. Existing generated `.pas` files in `gen` remain persistent and are reused automatically whenever their source `.coro.pas` templates have not changed.

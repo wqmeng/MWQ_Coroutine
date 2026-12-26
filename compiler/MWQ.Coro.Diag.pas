@@ -12,6 +12,7 @@ uses
 
 const
   CORO_GENERATED_BANNER = '// @generated-by MWQ.Coroutine.Compiler';
+  CORO_OPTS_PREFIX = '// @coro-opts: ';
 
 type
   /// <summary>Severity level for compiler diagnostics.</summary>
@@ -52,6 +53,24 @@ type
 
 /// <summary>Returns True when AFileName exists and begins with the generated banner.</summary>
 function HasGeneratedBanner(const AFileName: string): Boolean;
+
+/// <summary>Builds a normalized options and optional source-hash header embedded in generated units.</summary>
+function BuildCoroOptsLine(ADefines: TStrings; AEmitLine: Boolean;
+  const ASourceHash: string = ''): string;
+
+/// <summary>Computes a fast 64-bit FNV-1a hex hash over raw file bytes.</summary>
+function HashFileFnv1a64(const AFileName: string): string;
+
+/// <summary>Returns True when AFileName has the generated banner and matching options prefix (and optional hash).</summary>
+function HasMatchingGeneratedHeader(const AFileName, AOptsPrefix, ASourceHash: string;
+  ARequireHashMatch: Boolean): Boolean;
+
+/// <summary>Extracts the declared Pascal unit name from a .coro.pas header without full parsing.</summary>
+function ExtractDeclaredUnitName(const AFileName: string): string;
+
+/// <summary>Returns True when AOutFile is up-to-date by fast timestamp or content-hash match.</summary>
+function IsOutputUpToDate(const AInFile, AOutFile, AMapFile, ACompilerExe,
+  AOptsPrefix: string; out ASourceHash: string): Boolean;
 
 /// <summary>Writes AContent to AFileName as UTF-8 with BOM and CRLF line endings.</summary>
 procedure WriteUtf8BomCrlf(const AFileName, AContent: string);
@@ -136,6 +155,163 @@ begin
   finally
     LLines.Free;
   end;
+end;
+
+function BuildCoroOptsLine(ADefines: TStrings; AEmitLine: Boolean;
+  const ASourceHash: string): string;
+var
+  LSorted: TStringList;
+  LDefs: string;
+  I: Integer;
+begin
+  LDefs := '';
+  if (ADefines <> nil) and (ADefines.Count > 0) then
+  begin
+    LSorted := TStringList.Create;
+    try
+      LSorted.CaseSensitive := False;
+      LSorted.Duplicates := dupIgnore;
+      LSorted.Sorted := True;
+      for I := 0 to ADefines.Count - 1 do
+        if Trim(ADefines[I]) <> '' then
+          LSorted.Add(UpperCase(Trim(ADefines[I])));
+      for I := 0 to LSorted.Count - 1 do
+      begin
+        if I > 0 then
+          LDefs := LDefs + ',';
+        LDefs := LDefs + LSorted[I];
+      end;
+    finally
+      LSorted.Free;
+    end;
+  end;
+  if AEmitLine then
+    Result := CORO_OPTS_PREFIX + 'defines=' + LDefs + ' emit-line=1'
+  else
+    Result := CORO_OPTS_PREFIX + 'defines=' + LDefs + ' emit-line=0';
+  if ASourceHash <> '' then
+    Result := Result + ' hash=' + ASourceHash;
+end;
+
+function HashFileFnv1a64(const AFileName: string): string;
+const
+  FNV_OFFSET_HI: UInt64 = $CBF29CE4;
+  FNV_OFFSET_LO: UInt64 = $84222325;
+  FNV_PRIME: UInt64 = $00000100000001B3;
+var
+  LStream: TFileStream;
+  LBuf: array[0..8191] of Byte;
+  LRead, I: Integer;
+  LH: UInt64;
+begin
+  LH := (FNV_OFFSET_HI shl 32) or FNV_OFFSET_LO;
+  LStream := TFileStream.Create(AFileName, fmOpenRead or fmShareDenyNone);
+  try
+    repeat
+      LRead := LStream.Read(LBuf[0], SizeOf(LBuf));
+      for I := 0 to LRead - 1 do
+      begin
+        LH := LH xor UInt64(LBuf[I]);
+        {$Q-}
+        LH := LH * FNV_PRIME;
+        {$Q+}
+      end;
+    until LRead = 0;
+  finally
+    LStream.Free;
+  end;
+  Result := IntToHex(LH, 16);
+end;
+
+function HasMatchingGeneratedHeader(const AFileName, AOptsPrefix, ASourceHash: string;
+  ARequireHashMatch: Boolean): Boolean;
+var
+  LLines: TStringList;
+  LOptLine, LExpected: string;
+begin
+  Result := False;
+  if not FileExists(AFileName) then
+    Exit;
+  LLines := TStringList.Create;
+  try
+    LoadSourceLines(AFileName, LLines);
+    if LLines.Count < 3 then
+      Exit;
+    if Pos(CORO_GENERATED_BANNER, LLines[0]) <> 1 then
+      Exit;
+    LOptLine := Trim(LLines[2]);
+    if ARequireHashMatch then
+    begin
+      LExpected := Trim(AOptsPrefix) + ' hash=' + ASourceHash;
+      Result := LOptLine = LExpected;
+    end
+    else
+      Result := (LOptLine = Trim(AOptsPrefix)) or
+        (Pos(Trim(AOptsPrefix) + ' hash=', LOptLine) = 1);
+  finally
+    LLines.Free;
+  end;
+end;
+
+function ExtractDeclaredUnitName(const AFileName: string): string;
+var
+  LLines: TStringList;
+  I, LSemi: Integer;
+  LLine, LRest: string;
+begin
+  Result := '';
+  if not FileExists(AFileName) then
+    Exit;
+  LLines := TStringList.Create;
+  try
+    LoadSourceLines(AFileName, LLines);
+    for I := 0 to LLines.Count - 1 do
+    begin
+      LLine := Trim(LLines[I]);
+      if (Length(LLine) > 5) and SameText(Copy(LLine, 1, 5), 'unit ') then
+      begin
+        LRest := Trim(Copy(LLine, 6, Length(LLine) - 5));
+        LSemi := Pos(';', LRest);
+        if LSemi > 1 then
+          Result := Trim(Copy(LRest, 1, LSemi - 1))
+        else
+          Result := Trim(LRest);
+        Exit;
+      end;
+    end;
+  finally
+    LLines.Free;
+  end;
+end;
+
+function IsOutputUpToDate(const AInFile, AOutFile, AMapFile, ACompilerExe,
+  AOptsPrefix: string; out ASourceHash: string): Boolean;
+var
+  LOutTime, LExeTime, LMapTime: TDateTime;
+  LCompilerNewer, LMapOk: Boolean;
+begin
+  Result := False;
+  ASourceHash := '';
+  if (not FileExists(AInFile)) or (not FileExists(AOutFile)) then
+    Exit;
+  if not FileAge(AOutFile, LOutTime) then
+    Exit;
+
+  LCompilerNewer := (ACompilerExe <> '') and FileAge(ACompilerExe, LExeTime) and
+    (LOutTime < LExeTime);
+  if LCompilerNewer then
+    Exit;
+
+  LMapOk := True;
+  if AMapFile <> '' then
+    LMapOk := FileExists(AMapFile) and FileAge(AMapFile, LMapTime) and (LMapTime >= LOutTime);
+  if not LMapOk then
+    Exit;
+
+  // Always verify 64-bit FNV-1a content hash + option fingerprint:
+  // immune to sub-second edits, 2-second DOS FileAge granularity, git checkout, and touch.
+  ASourceHash := HashFileFnv1a64(AInFile);
+  Result := HasMatchingGeneratedHeader(AOutFile, AOptsPrefix, ASourceHash, True);
 end;
 
 procedure WriteUtf8BomCrlf(const AFileName, AContent: string);

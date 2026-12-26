@@ -19,6 +19,7 @@ type
     InputFile: string;
     OutputFile: string;
     MapFile: string;
+    OptsLine: string;
     EmitLineDirective: Boolean;
   end;
 
@@ -1095,6 +1096,10 @@ begin
 
     LWriter.AddRaw(CORO_GENERATED_BANNER);
     LWriter.AddRaw('// Source: ' + ExtractFileName(AOptions.InputFile));
+    if AOptions.OptsLine <> '' then
+      LWriter.AddRaw(AOptions.OptsLine)
+    else
+      LWriter.AddRaw(CORO_OPTS_PREFIX + 'defines= emit-line=0');
     LOutUnitName := ChangeFileExt(ExtractFileName(AOptions.OutputFile), '');
     LMaxLine := AUnit.SourceLines.Count;
     LLineIdx := 1;

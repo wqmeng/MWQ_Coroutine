@@ -17,7 +17,8 @@ MWQ_Coroutine 是面向 Delphi 和 Free Pascal（含 Lazarus）的通用无栈�
 |---|---|
 | `src/` | 跨 Delphi/FPC 纯无栈协程运行时内核（`Types`、`Core`、`Pool`、`Clock`、`Timer`、`Scheduler`、`Event`、`Future`、`Cancel`、`Inbox`、`Request`、`Stats`）。 |
 | `adapters/` | 可选适配器：`MWQ.Coroutine.ThreadPool.pas`（Delphi）、`MWQ.Coroutine.SqliteNative.pas`（跨平台 `sqlite3.dll`/`libsqlite3.so`）、`MWQ.Coroutine.IOCP.pas`（Windows）。 |
-| `compiler/` | 独立跨 Delphi/FPC 源码转换器（`MWQ.Coroutine.Compiler.dpr`）及编译器测试套件（`compiler/tests/`）。 |
+| `compiler/` | 独立跨 Delphi/FPC 源码转换器（`MWQ.Coroutine.Compiler.dpr`，含 `--scan` 增量复用与防二次展开）及测试套件（`compiler/tests/`）。 |
+| `tools/` | IDE 构建前自动展开脚本（Windows `coro-prebuild.bat`、POSIX `coro-prebuild.sh`），自动引导编译转换器并持久复用未改动 `.pas`。 |
 | `tests/` | 共享内核测试（`CoroTests.dpr`）、基准探针（`CoroBench.dpr`）、隔离 I/O 验收（`CoroIoTests.dpr`）与 Delphi 集成测试（`tests/delphi/CoroDelphiTests.dpr`）。 |
 | `demo/` | 三套图形界面压测对比 Demo（Delphi VCL、Delphi FMX、Lazarus LCL），共用 `demo/common/` 与 GnuGetText `demo/locale/`。 |
 | `docs/` | [通用无栈协程库实施计划](docs/MWQ_COROUTINE_IMPLEMENTATION_PLAN_CN.md) 与 [源码转换器使用指南](docs/MWQ_COROUTINE_COMPILER_GUIDE_CN.md)。 |
@@ -47,11 +48,12 @@ out\fpc\CoroTests.exe
 # 编译转换器（支持 DCC32、DCC64 或 FPC 3.2.2）
 dcc64 -B -NSSystem -Ucompiler -N0out\comp -Eout\comp compiler\MWQ.Coroutine.Compiler.dpr
 
-# 将 .coro.pas 模板转换为标准 .pas 单元与 SourceMap
-out\comp\MWQ.Coroutine.Compiler.exe -i compiler\tests\sample_loop_finally.coro.pas -o out\gen\Gen.Coro.Sample.pas -m out\gen\Gen.Coro.Sample.map --emit-line
+# IDE 无感构建前集成（自动引导编译转换器、增量扫描 src/、持久复用未改动 gen/*.pas）
+tools\coro-prebuild.bat src gen --map-dir gen --emit-line       # Delphi Pre-Build Event
+tools\coro-prebuild.bat src gen --map-dir gen -dFPC             # Lazarus Execute Before
 
-# 针对 FPC / Lazarus 目标传入 -dFPC
-out\comp\MWQ.Coroutine.Compiler.exe -i compiler\tests\sample_loop_finally.coro.pas -o out\gen\Gen.Coro.Sample.pas -m out\gen\Gen.Coro.Sample.map -dFPC
+# 或单文件直接调用
+out\comp\MWQ.Coroutine.Compiler.exe -i compiler\tests\sample_loop_finally.coro.pas -o out\gen\Gen.Coro.Sample.pas -m out\gen\Gen.Coro.Sample.map --emit-line
 ```
 
 ### 3. 运行图形界面对比 Demo

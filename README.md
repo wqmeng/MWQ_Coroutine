@@ -17,7 +17,8 @@ MWQ_Coroutine is a general-purpose stackless coroutine library and optional Pasc
 |---|---|
 | `src/` | Pure cross-Delphi/FPC stackless runtime core (`Types`, `Core`, `Pool`, `Clock`, `Timer`, `Scheduler`, `Event`, `Future`, `Cancel`, `Inbox`, `Request`, `Stats`). |
 | `adapters/` | Optional integrations: `MWQ.Coroutine.ThreadPool.pas` (Delphi), `MWQ.Coroutine.SqliteNative.pas` (cross-platform `sqlite3.dll` / `libsqlite3.so`), `MWQ.Coroutine.IOCP.pas` (Windows). |
-| `compiler/` | Standalone cross-Delphi/FPC source translator (`MWQ.Coroutine.Compiler.dpr`) and compiler test suite (`compiler/tests/`). |
+| `compiler/` | Standalone cross-Delphi/FPC source translator (`MWQ.Coroutine.Compiler.dpr`) with incremental `--scan` reuse and compiler test suite (`compiler/tests/`). |
+| `tools/` | Zero-touch IDE pre-build hooks (`coro-prebuild.bat` for Delphi/Lazarus on Windows, `coro-prebuild.sh` for POSIX) that auto-bootstrap the compiler and reuse unchanged `.pas` outputs. |
 | `tests/` | Shared runtime tests (`CoroTests.dpr`), microbenchmarks (`CoroBench.dpr`), isolated I/O acceptance (`CoroIoTests.dpr`), and Delphi integration (`tests/delphi/CoroDelphiTests.dpr`). |
 | `demo/` | Three-framework GUI stress & Traditional-vs-Coroutine comparison demos: Delphi VCL, Delphi FMX, and Lazarus LCL, sharing `demo/common/` and GnuGetText `demo/locale/`. |
 | `docs/` | Authoritative [implementation plan](docs/MWQ_COROUTINE_IMPLEMENTATION_PLAN.md) and [source translator usage guide](docs/MWQ_COROUTINE_COMPILER_GUIDE.md). |
@@ -47,11 +48,12 @@ See the full [Source Translator Usage Guide](docs/MWQ_COROUTINE_COMPILER_GUIDE.m
 # Build the translator (DCC32, DCC64, or FPC 3.2.2)
 dcc64 -B -NSSystem -Ucompiler -N0out\comp -Eout\comp compiler\MWQ.Coroutine.Compiler.dpr
 
-# Translate a .coro.pas template into a standard .pas unit + SourceMap
-out\comp\MWQ.Coroutine.Compiler.exe -i compiler\tests\sample_loop_finally.coro.pas -o out\gen\Gen.Coro.Sample.pas -m out\gen\Gen.Coro.Sample.map --emit-line
+# Zero-touch IDE pre-build (auto-bootstraps compiler, scans src/, reuses unchanged .pas in gen/)
+tools\coro-prebuild.bat src gen --map-dir gen --emit-line       # Delphi Pre-Build Event
+tools\coro-prebuild.bat src gen --map-dir gen -dFPC             # Lazarus Execute Before
 
-# For FPC / Lazarus targets, pass -dFPC
-out\comp\MWQ.Coroutine.Compiler.exe -i compiler\tests\sample_loop_finally.coro.pas -o out\gen\Gen.Coro.Sample.pas -m out\gen\Gen.Coro.Sample.map -dFPC
+# Or invoke the translator directly on a single file
+out\comp\MWQ.Coroutine.Compiler.exe -i compiler\tests\sample_loop_finally.coro.pas -o out\gen\Gen.Coro.Sample.pas -m out\gen\Gen.Coro.Sample.map --emit-line
 ```
 
 ### 3. Run the GUI comparison demos

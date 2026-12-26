@@ -36,3 +36,5 @@ Debug/
 Release/
 build/
 dist/
+compiler/bin/
+compiler/lib/

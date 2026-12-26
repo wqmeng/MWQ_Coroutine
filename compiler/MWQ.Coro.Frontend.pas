@@ -1186,6 +1186,12 @@ begin
   end;
 
   LoadSourceLines(AFileName, FSourceLines);
+  if (FSourceLines.Count > 0) and (Pos(CORO_GENERATED_BANNER, FSourceLines[0]) = 1) then
+  begin
+    ADiags.AddError(AFileName, 1, 1, 'CORO015',
+      'Refusing to re-expand an already generated coroutine output file.');
+    Exit;
+  end;
   if not FLexer.Tokenize(AFileName, FSourceLines.Text, ADefines, ADiags) then
     Exit;
 

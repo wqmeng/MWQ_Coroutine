@@ -26,28 +26,38 @@ fpc -B -Mdelphi -Fucompiler -FUout\fpc -FEout\fpc compiler\MWQ.Coroutine.Compile
 ## 2. 命令行参数说明
 
 ```text
-MWQ.Coroutine.Compiler -i <input.coro.pas> [-o <output.pas>] [-m <output.map>] [-d<DEFINE>] [--check] [--emit-line]
+单文件模式：MWQ.Coroutine.Compiler -i <input.coro.pas> [-o <output.pas>] [-m <output.map>] [-d<DEFINE>] [--check] [--emit-line] [--force] [--quiet]
+批量增量模式：MWQ.Coroutine.Compiler --scan <src_dir> --out-dir <gen_dir> [--map-dir <map_dir>] [-d<DEFINE>] [--emit-line] [--force] [--quiet]
 ```
 
 | 参数 | 必填 | 说明 |
 |---|---|---|
-| `-i <file>` | 是 | 输入的 `.coro.pas` 模板文件。不要将 `.coro.pas` 直接加入目标工程编译。 |
-| `-o <file>` | 否 | 输出的标准 `.pas` 单元路径，不能与 `-i` 相同。输出固定为 **UTF-8 with BOM + CRLF**。 |
+| `-i <file>` | 单文件模式 | 输入的 `.coro.pas` 模板文件。不要将 `.coro.pas` 直接加入目标工程编译。 |
+| `-o <file>` | 单文件模式 | 输出的标准 `.pas` 单元路径，不能与 `-i` 相同。输出固定为 **UTF-8 with BOM + CRLF**。 |
 | `-m <file>` | 否 | 可选 SourceMap 路径，记录 `<输出行号> -> <源文件>:<行>:<列> state=<状态号>`。 |
+| `--scan <dir>` | 批量模式 | 递归扫描 `<dir>` 下全部 `*.coro.pas` 模板（自动跳过 `--out-dir`、`--map-dir` 及已生成文件）。 |
+| `--out-dir <dir>` | 批量模式 | 持久化保存展开后的 `<UnitName>.pas`（自动按模板首行 `unit <UnitName>;` 命名，业务代码直接 `uses <UnitName>;` 复用）。 |
+| `--map-dir <dir>` | 否 | 批量模式下可选的 `<UnitName>.map` SourceMap 持久输出目录。 |
 | `-d<NAME>` | 否 | 可重复传入的条件编译符号（如 `-dFPC`、`-dWIN64`、`-dDEBUG`），用于控制 `{$IFDEF}` / `{$IFNDEF}` / `{$ELSE}` / `{$ENDIF}`。 |
 | `--check` | 否 | 仅解析与校验，不写入输出文件。 |
 | `--emit-line` | 否 | 在降级语句前输出 `{$IFNDEF FPC}{$LINE <line> "<file>"}{$ENDIF}` 供 Delphi 调试器映射源码行号（FPC 3.2.2 会忽略 `{$LINE}`）。 |
+| `--force` | 否 | 忽略增量缓存，强制重新展开全部目标文件。 |
+| `--quiet` | 否 | 精简输出，仅打印错误信息与最终汇总行。 |
 | `-h`, `--help` | 否 | 打印用法并以退出码 `0` 退出。 |
 
 **退出码：** `0` = 成功，`1` = 语法/校验/防覆盖错误，`2` = 命令行参数错误。
 
-**防覆盖保护：** 所有生成的 `.pas` 首行固定包含横幅：
+**增量复用与防二次展开机制：** 每个展开后的 `.pas` 单元会持久化保存，前 3 行固定写入：
 
 ```pascal
 // @generated-by MWQ.Coroutine.Compiler
+// Source: MyTask.coro.pas
+// @coro-opts: defines= emit-line=1 hash=A1B2C3D4E5F60708
 ```
 
-当 `-o <file>` 已存在但**不含**该横幅时，转换器会拒绝覆盖手写文件并报错 `CORO009`。
+- **未改动直接复用（不重写文件）：** 展开前校验模板字节的 64 位 FNV-1a 内容哈希、当前 `-d` 条件宏、`--emit-line` 选项及转换器时间戳。未变化的模板直接复用已有 `.pas` 且**保持原文件修改时间不变**（即使执行过 `git checkout` 或 `touch`），避免触发 Delphi/Lazarus 级联重编 `.dcu`/`.ppu`。
+- **杜绝重复二次展开：** `--scan` 自动排除 `--out-dir` 与 `--map-dir`（即使输出目录嵌套在扫描目录内部），并自动忽略含 `// @generated-by` 横幅的文件；若通过 `-i` 误传已展开文件，直接报 `CORO015` 拒绝二次展开。
+- **防误覆盖与重名保护：** 目标 `.pas` 已存在但不含 `// @generated-by` 横幅时拒绝覆盖（`CORO009`）；`--scan` 中多个模板声明相同 `unit` 名时报 `CORO016`。
 
 ---
 
@@ -195,21 +205,51 @@ while LSched.Poll(64, 0) = 0 do
 | `CORO012` | 无法解析 `TCoroScheduler` 或 `for` 循环变量类型 | 提供 `TCoroScheduler` 参数或 `.Scheduler` 字段，并在 `var` 中声明循环变量。 |
 | `CORO013` | 循环外使用 `Break` 或 `Continue` | 仅在 `while`/`for`/`repeat` 内使用。 |
 | `CORO014` | `finally`/`except` 内使用 `Break`/`Continue`/`Exit`，或过程内使用带值 `Exit(v)` | 移除清理块内的非法跳转，并使用无参 `Exit;`。 |
+| `CORO015` | 输入文件已带 `// @generated-by MWQ.Coroutine.Compiler` 横幅 | 将 `-i` 指向原始 `.coro.pas` 模板，不要对已展开 `.pas` 二次展开。 |
+| `CORO016` | `--scan` 扫描到两个 `.coro.pas` 声明了同名 `unit` | 为每个模板单元指定唯一的 `unit` 名称。 |
 
 ---
 
-## 6. 工程构建集成示例
+## 6. IDE 无感自动展开（构建前命令集成）
 
-### Delphi 构建前事件（`Project -> Options -> Build Events -> Pre-build events`）
+直接使用仓库自带的预构建脚本（Windows：`tools/coro-prebuild.bat`，Linux/macOS：`tools/coro-prebuild.sh`），每次在 IDE 中点击 Build / Compile 时即可无感自动展开模板：
+
+- 首次运行自动编译并缓存 `compiler/bin/MWQ.Coroutine.Compiler.exe`（自动探测 `dcc64` → `dcc32` → `fpc`，可用环境变量 `MWQ_CORO_BUILD_TOOL` 指定，设 `MWQ_CORO_REBUILD_COMPILER=1` 可强制重编转换器）。
+- 后续构建直接走原生 `--scan` 增量校验，未变化模板毫秒级跳过（`0 generated, N up-to-date`）并持久复用已展开的 `.pas` 文件，不破坏 `.dcu`/`.ppu` 缓存。
+- 若模板有错误，直接中断构建并在 IDE 消息栏输出可双击跳转的 `file(line,col): error [CODE]: message`。
+
+### 6.1 Delphi RAD Studio（`Project -> Options -> Build Events -> Pre-build events`）
+
+在 **Commands** 中填入一行即可：
 
 ```bat
-"$(PROJECTDIR)\..\..\compiler\bin\MWQ.Coroutine.Compiler.exe" -i "$(PROJECTDIR)\src\MyTask.coro.pas" -o "$(PROJECTDIR)\gen\Gen.MyTask.pas" -m "$(PROJECTDIR)\gen\Gen.MyTask.map" --emit-line
+call "E:\git\Delphi\MWQ_Coroutine\tools\coro-prebuild.bat" "$(PROJECTDIR)\src" "$(PROJECTDIR)\gen" --map-dir "$(PROJECTDIR)\gen" --emit-line
 ```
 
-### Lazarus（`Project Options -> Compiler Commands -> Execute Before`）
+也可直接写入 `.dproj` 的 `<PropertyGroup Condition="'$(Base)'!=''">` 节点：
 
-```bat
-MWQ.Coroutine.Compiler.exe -i src\MyTask.coro.pas -o gen\Gen.MyTask.pas -m gen\Gen.MyTask.map -dFPC
+```xml
+<PreBuildEvent><![CDATA[call "E:\git\Delphi\MWQ_Coroutine\tools\coro-prebuild.bat" "$(PROJECTDIR)\src" "$(PROJECTDIR)\gen" --map-dir "$(PROJECTDIR)\gen" --emit-line]]></PreBuildEvent>
+<PreBuildEventIgnoreExitCode>False</PreBuildEventIgnoreExitCode>
 ```
 
-将 `gen` 目录加入工程单元搜索路径，并确保 `*.coro.pas` 不直接加入工程编译列表。
+### 6.2 Lazarus（`Project Options -> Compiler Options -> Compiler Commands -> Execute Before`）
+
+- **Windows 命令：**
+  ```bat
+  E:\git\Delphi\MWQ_Coroutine\tools\coro-prebuild.bat src gen --map-dir gen -dFPC
+  ```
+- **Linux/macOS 命令：**
+  ```sh
+  /path/to/MWQ_Coroutine/tools/coro-prebuild.sh src gen --map-dir gen -dFPC
+  ```
+- 勾选 **Compile** 与 **Build**（对应 `.lpi` 的 `<CompilerOptions><Other><ExecuteBefore>`）：
+
+```xml
+<ExecuteBefore>
+  <Command Value="E:\git\Delphi\MWQ_Coroutine\tools\coro-prebuild.bat src gen --map-dir gen -dFPC"/>
+  <CompileReasons Run="False"/>
+</ExecuteBefore>
+```
+
+将持久输出目录 `gen` 加入工程单元搜索路径（`-U` / `-Fu`），同时不要将 `*.coro.pas` 加入工程编译单元列表。已展开的 `.pas` 会保存在 `gen` 目录中持久复用，仅在对应模板内容或条件编译参数变化时增量更新。
