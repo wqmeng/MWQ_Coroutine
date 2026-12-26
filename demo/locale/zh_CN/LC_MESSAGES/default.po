@@ -85,6 +85,9 @@ msgstr "加密与解密（AES-256-CBC BCrypt）"
 msgid "SQLite WAL (Read/Write)"
 msgstr "SQLite WAL（并发读写）"
 
+msgid "SQLite WAL (ZSqlitePool Native)"
+msgstr "SQLite WAL（ZSqlitePool 原生连接池）"
+
 msgid "HTTP GET/POST (Loopback)"
 msgstr "HTTP GET/POST（本机回环）"
 

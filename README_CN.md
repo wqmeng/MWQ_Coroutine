@@ -22,6 +22,7 @@ MWQ_Coroutine 是面向 Delphi 和 Free Pascal（含 Lazarus）的通用无栈�
   - **Delphi FMX**（`demo/fmx/CoroStressFmx.dpr`、`FMX.Skia` SVG、定时器+原子唤醒）：DCC32 `10/10`、DCC64 `10/10`。
   - **Lazarus 4.8 LCL**（`demo/lazarus/CoroStressLaz.lpi`、矢量 SVG 预览、`QueueAsyncCall` 唤醒）：FPC 3.2.2 x86_64-win64 `10/10`。
 - **Demo 线程池与界面修复（`v1.2.1-gui-stress-demos`）：** 将每场景建/毁线程与 `Sleep(1)` 轮询替换为常驻 4 线程环形缓冲池与 `TEvent` 唤醒；提高纯 CPU 场景工作量；捕获 `InitDemoSqliteDb` 异常避免弹窗；修复柱状图文字重叠、FMX `Canvas.Clear` 抹除 `FpnlSvg` 预览区，以及顶部心跳拆分为传统/协程最大卡顿。全部 5 个目标 `10/10`（`Failed=0`）。
+- **可选 `ZSqlitePool` 对照场景（`-dUSE_ZSQLITE`，Win64）：** 在不改动 `src/` 与外部仓库的前提下，新增 `dsZSqlite`（引用 `D:\rad\zbar.async` 的 `zbar.db.sqlite.pas` + `TZSqlitePool`）与 FireDAC `dsSqlite` 同台对比；实测原生 `sqlite3.dll` + 连接池比 FireDAC 快 **25x–35x**，且单写者车道在 480 次 WAL 写读下比 4 连接竞争快 **49x**（`VCL64`/`FMX64` `11/11`，`VCL32`/`FMX32`/`LAZ64` `10/10`，全部 `Failed=0`）。
 - **暂缓：** M4 TradeHub 宿主试点暂缓，保持 TradeHub、`MWQ_StockPack` 与 `MWQ_ThreadPool` 原状稳定运行。
 - **状态：** 已在 `v1.2.1-gui-stress-demos` 暂停，待确认后进入第二阶段（M6 Pascal 源码转换器）。
 

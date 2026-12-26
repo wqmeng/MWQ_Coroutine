@@ -381,6 +381,19 @@ All 3 frameworks share `demo/common/` (10 scenarios: File I/O, Stream, JSON, SVG
 
 All 5 targets exited `0` (`Failed=0`). Note: `JSON` (`System.JSON` / `fpjson`) and `SQLite WAL` (single-writer lock / FireDAC connection churn) remain limited by global allocator/connection serialization, while keeping the UI thread responsive.
 
+**Optional `zbar.db.sqlite` + `TZSqlitePool` comparison (`-dUSE_ZSQLITE`, Win64, 2026-12-27):**
+Added `dsZSqlite` (gated under `{$IFDEF USE_ZSQLITE}` so `src/` stays pure RTL and DCC32/FPC/Lazarus builds remain unchanged) using `D:\rad\zbar.async\db\zbar.db.sqlite.pas` + `TZSqlitePool` side-by-side with FireDAC `dsSqlite`:
+
+| Scale / Target | FireDAC (Trad / Coro) | `ZSqlitePool` Single-Writer (Trad / Coro) | Coro Speedup vs FireDAC |
+|---|---|---|---|
+| 12 ops (console probe) | 18.52 / 65.66 ms | **0.74 / 0.96 ms** | **68x** |
+| 120 ops (console probe) | 173.28 / 807.69 ms | **5.25 / 7.09 ms** | **114x** |
+| 480 ops (console probe) | 776.56 / 3270.42 ms | **22.31 / 27.22 ms** | **120x** |
+| VCL64 Demo (12 ops, 11/11) | 19.98 / 75.92 ms | **0.80 / 0.89 ms** | **85x** |
+| FMX64 Demo (12 ops, 11/11) | 19.94 / 81.16 ms | **0.63 / 0.80 ms** | **101x** |
+
+Findings: (1) FireDAC connection open/wrapper overhead accounted for ~25x–35x slowdown vs native `sqlite3.dll` + pooled `TZSqliteDb`. (2) Routing SQLite WAL writes across 4 competing connections caused severe `-shm` thrashing (`1322.62 ms` for 480 ops vs `27.22 ms` single-writer lane, **48.6x** faster). Non-`USE_ZSQLITE` builds (`VCL32`, `FMX32`, `LAZ64`) remain `10/10` (`Failed=0`).
+
 ## 9. M6 — Add a Pascal source translator if needed
 
 **Entry criteria** Start when the M4 pilot shows repeated mistakes in handwritten state machines involving loops, nested waits, or error cleanup, and the M1–M3 runtime interfaces are stable. Use the smallest real example to define the syntax subset. Translating host code does not change where DWScript can suspend internally.

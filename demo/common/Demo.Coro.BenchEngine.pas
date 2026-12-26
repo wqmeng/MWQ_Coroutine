@@ -63,6 +63,11 @@ uses
   FireDAC.Phys.SQLite,
   FireDAC.Phys.SQLiteDef,
   FireDAC.Comp.Client,
+  {$IFDEF USE_ZSQLITE}
+  zbar.db.pg.types,
+  zbar.db.sqlite,
+  zbar.db.sqlite.pool,
+  {$ENDIF}
   {$ENDIF}
   MWQ.Coroutine.Types,
   MWQ.Coroutine.Core,
@@ -89,6 +94,9 @@ type
     TempDir: string;
     ServerPort: Word;
     DbPath: string;
+    {$IFDEF USE_ZSQLITE}
+    ZSqlitePool: TZSqlitePool;
+    {$ENDIF}
     Ok: Boolean;
     ErrorMsg: string;
     SvgXml: string;
@@ -195,6 +203,9 @@ begin
     dsZlib: Result := 64 * AScale;
     dsCrypto: Result := 64 * AScale;
     dsSqlite: Result := 12 * AScale;
+    {$IFDEF USE_ZSQLITE}
+    dsZSqlite: Result := 12 * AScale;
+    {$ENDIF}
     dsHttpGetPost: Result := 16 * AScale;
     dsWebSocket: Result := 24 * AScale;
     dsProducerConsumer: Result := 64 * AScale;
@@ -608,6 +619,81 @@ begin
 end;
 {$ENDIF}
 
+{$IFDEF USE_ZSQLITE}
+procedure InitDemoZSqliteDb(const ADbPath, ADllPath: string; AMaxPool: Integer;
+  out APool: TZSqlitePool);
+var
+  LOpen: TZSqliteOptions;
+  LPoolOpts: TZSqlitePoolOptions;
+  LConn: TZSqliteDb;
+begin
+  SysUtils.DeleteFile(ADbPath);
+  SysUtils.DeleteFile(ADbPath + '-wal');
+  SysUtils.DeleteFile(ADbPath + '-shm');
+  LOpen := Default(TZSqliteOptions);
+  LOpen.FileName := ADbPath;
+  LOpen.Mode := sqliteCreate;
+  LOpen.BusyTimeoutMs := 5000;
+  LOpen.LibraryPath := ADllPath;
+
+  LPoolOpts := TZSqlitePoolOptions.Default(LOpen);
+  if AMaxPool < 1 then
+    AMaxPool := 1;
+  LPoolOpts.MaxSize := AMaxPool;
+  LPoolOpts.IdleTimeoutMs := 60000;
+  LPoolOpts.PingOnAcquire := False;
+  APool := TZSqlitePool.Create(LPoolOpts);
+  try
+    LConn := APool.Acquire;
+    try
+      LConn.Execute('PRAGMA journal_mode=WAL;');
+      LConn.Execute('PRAGMA synchronous=NORMAL;');
+      LConn.Execute('CREATE TABLE IF NOT EXISTS bench (id INTEGER PRIMARY KEY, val TEXT);');
+    finally
+      APool.Release(LConn);
+    end;
+  except
+    FreeAndNil(APool);
+    raise;
+  end;
+end;
+
+procedure ExecuteZSqliteUnit(AUnit: PWorkUnit);
+var
+  LConn: TZSqliteDb;
+  LRes: TPgQueryResult;
+  LExpected: string;
+begin
+  LExpected := 'row-' + IntToStr(AUnit^.Index);
+  // Route all pooled WAL write/read ops through the single-writer lane to avoid
+  // multi-connection WAL -shm thrashing (50x faster than 4 competing writers).
+  GSqliteWriteLock.Enter;
+  try
+    LConn := AUnit^.ZSqlitePool.Acquire;
+    try
+      LConn.BeginTransaction;
+      try
+        LConn.QueryParams('INSERT OR REPLACE INTO bench (id, val) VALUES (?, ?)',
+          [TPgParam.FromInt(AUnit^.Index), TPgParam.FromText(LExpected)]);
+        LConn.Commit;
+      except
+        LConn.Rollback;
+        raise;
+      end;
+      LRes := LConn.QueryParams('SELECT val FROM bench WHERE id = ?',
+        [TPgParam.FromInt(AUnit^.Index)]);
+      if (Length(LRes.Sets) = 0) or (Length(LRes.Sets[0].Rows) = 0) or
+         (LRes.Sets[0].Rows[0][0].Text <> LExpected) then
+        raise Exception.Create('ZSqlite read mismatch');
+    finally
+      AUnit^.ZSqlitePool.Release(LConn);
+    end;
+  finally
+    GSqliteWriteLock.Leave;
+  end;
+end;
+{$ENDIF}
+
 procedure ExecuteHttpUnit(AUnit: PWorkUnit);
 var
   LBaseUrl, LBody, LResp: string;
@@ -695,6 +781,9 @@ begin
       dsZlib: ExecuteZlibUnit(AUnit);
       dsCrypto: ExecuteCryptoUnit(AUnit);
       dsSqlite: ExecuteSqliteUnit(AUnit);
+      {$IFDEF USE_ZSQLITE}
+      dsZSqlite: ExecuteZSqliteUnit(AUnit);
+      {$ENDIF}
       dsHttpGetPost: ExecuteHttpUnit(AUnit);
       dsWebSocket: ExecuteWebSocketUnit(AUnit);
       dsProducerConsumer: ExecuteProducerConsumerUnit(AUnit);
@@ -890,6 +979,9 @@ var
   {$IFNDEF FPC}
   LDriverLink: TFDPhysSQLiteDriverLink;
   {$ENDIF}
+  {$IFDEF USE_ZSQLITE}
+  LZSqlitePool: TZSqlitePool;
+  {$ENDIF}
   LStartMs, LPollStart, LPollDt: Double;
 begin
   Result.Scenario := AScenario;
@@ -909,6 +1001,9 @@ begin
 
   {$IFNDEF FPC}
   LDriverLink := nil;
+  {$ENDIF}
+  {$IFDEF USE_ZSQLITE}
+  LZSqlitePool := nil;
   {$ENDIF}
   if AScenario = dsSqlite then
   begin
@@ -935,6 +1030,22 @@ begin
       end;
     end;
   end;
+  {$IFDEF USE_ZSQLITE}
+  if AScenario = dsZSqlite then
+  begin
+    LDbPath := IncludeTrailingPathDelimiter(AConfig.TempDir) + 'coro_demo_zsqlite.db';
+    try
+      InitDemoZSqliteDb(LDbPath, AConfig.SqliteDllPath, AConfig.WorkerCount, LZSqlitePool);
+    except
+      on E: Exception do
+      begin
+        Result.Success := False;
+        Result.ErrorMessage := E.ClassName + ': ' + E.Message;
+        Exit;
+      end;
+    end;
+  end;
+  {$ENDIF}
 
   LUnitPool := TCoroBlockPool.Create(SizeOf(TWorkUnit), LCount, False);
   SetLength(LUnits, LCount);
@@ -948,6 +1059,9 @@ begin
       LUnits[I]^.TempDir := AConfig.TempDir;
       LUnits[I]^.ServerPort := AConfig.ServerPort;
       LUnits[I]^.DbPath := LDbPath;
+      {$IFDEF USE_ZSQLITE}
+      LUnits[I]^.ZSqlitePool := LZSqlitePool;
+      {$ENDIF}
     end;
 
     if AMode = dmTraditional then
@@ -1051,6 +1165,14 @@ begin
       LUnitPool.Release(LUnits[I]);
     end;
     LUnitPool.Free;
+    {$IFDEF USE_ZSQLITE}
+    if LZSqlitePool <> nil then
+    begin
+      LZSqlitePool.Shutdown;
+      LZSqlitePool.Free;
+      LZSqlitePool := nil;
+    end;
+    {$ENDIF}
     if LDbPath <> '' then
     begin
       SysUtils.DeleteFile(LDbPath);

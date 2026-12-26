@@ -16,6 +16,9 @@ type
     dsZlib,
     dsCrypto,
     dsSqlite,
+    {$IFDEF USE_ZSQLITE}
+    dsZSqlite,
+    {$ENDIF}
     dsHttpGetPost,
     dsWebSocket,
     dsProducerConsumer
@@ -92,6 +95,9 @@ begin
     dsZlib: Result := 'Compression (ZLib Round-Trip)';
     dsCrypto: Result := 'Encryption (AES-256-CBC BCrypt)';
     dsSqlite: Result := 'SQLite WAL (Read/Write)';
+    {$IFDEF USE_ZSQLITE}
+    dsZSqlite: Result := 'SQLite WAL (ZSqlitePool Native)';
+    {$ENDIF}
     dsHttpGetPost: Result := 'HTTP GET/POST (Loopback)';
     dsWebSocket: Result := 'WebSocket (Echo Loopback)';
     dsProducerConsumer: Result := 'Producer-Consumer (Multi-Task)';

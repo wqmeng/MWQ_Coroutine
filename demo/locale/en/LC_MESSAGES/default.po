@@ -85,6 +85,9 @@ msgstr "Encryption (AES-256-CBC BCrypt)"
 msgid "SQLite WAL (Read/Write)"
 msgstr "SQLite WAL (Read/Write)"
 
+msgid "SQLite WAL (ZSqlitePool Native)"
+msgstr "SQLite WAL (ZSqlitePool Native)"
+
 msgid "HTTP GET/POST (Loopback)"
 msgstr "HTTP GET/POST (Loopback)"
 
