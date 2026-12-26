@@ -88,6 +88,9 @@ msgstr "SQLite WAL (Read/Write)"
 msgid "SQLite WAL (Reused Connection)"
 msgstr "SQLite WAL (Reused Connection)"
 
+msgid "SQLite WAL (MWQ Native sqlite3)"
+msgstr "SQLite WAL (MWQ Native sqlite3)"
+
 msgid "SQLite WAL (ZSqlitePool Native)"
 msgstr "SQLite WAL (ZSqlitePool Native)"
 

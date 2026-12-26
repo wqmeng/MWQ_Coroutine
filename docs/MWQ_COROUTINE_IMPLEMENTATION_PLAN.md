@@ -405,6 +405,16 @@ Added `dsSqlitePooled` (`SQLite WAL (Reused Connection)` — single long-lived c
 
 All 5 GUI targets passed `Failed=0` (`VCL32`/`FMX32`/`LAZ64` `11/11`; `VCL64`/`FMX64` with `-dUSE_ZSQLITE` `12/12`). Note: on Lazarus Win64 SQLDB, reusing the connection alone dropped 12 ops from `24 ms` to `4 ms` / `<1 ms`. Conclusion: reusing the connection eliminates ~2.5x–12.7x overhead, while bypassing FireDAC's `TDataSet`/`IFDPhys` layer via direct `sqlite3.dll` (`SQLITE_OPEN_NOMUTEX`) delivers another **10x–16x** speedup.
 
+**Zero-dependency cross-platform native adapter (`adapters/MWQ.Coroutine.SqliteNative.pas`, `v1.3.0-sqlite-native`, 2026-12-27):**
+Added `TCoroSqliteConn`, `TCoroSqliteStmt` (reusable prepared statement via `Reset`), and `TCoroSqlitePool` loading `sqlite3.dll` (Windows) or `libsqlite3.so`/`libsqlite3.dylib` (POSIX/Android) via `cdecl` C ABI across Delphi and FPC/Lazarus (`dynlibs`). Wired `dsSqliteNative` into all 5 GUI demos (`VCL32`/`FMX32`/`LAZ64` `12/12`; `VCL64`/`FMX64` with `-dUSE_ZSQLITE` `13/13`; all `Failed=0`, warning-free):
+
+| Implementation (480 WAL write+read ops) | Delphi Win64 (Trad / Coro) | FPC/Lazarus Win64 (Trad / Coro) |
+|---|---|---|
+| Per-op FireDAC / SQLDB | 843.92 / 3350.28 ms | 872.00 / 940.00 ms |
+| Reused connection FireDAC / SQLDB | 287.71 / 275.57 ms | 60.00 / 68.00 ms |
+| `ZSqlitePool` (Win64-only, per-call `prepare_v2`) | 23.88 / 38.37 ms | N/A |
+| **`MWQ.Coroutine.SqliteNative` (`Reset` reuse)** | **6.13 / 10.03 ms** | **4.00 / 12.00 ms** |
+
 ## 9. M6 — Add a Pascal source translator if needed
 
 **Entry criteria** Start when the M4 pilot shows repeated mistakes in handwritten state machines involving loops, nested waits, or error cleanup, and the M1–M3 runtime interfaces are stable. Use the smallest real example to define the syntax subset. Translating host code does not change where DWScript can suspend internally.

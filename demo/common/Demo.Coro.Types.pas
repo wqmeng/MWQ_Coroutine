@@ -17,6 +17,7 @@ type
     dsCrypto,
     dsSqlite,
     dsSqlitePooled,
+    dsSqliteNative,
     {$IFDEF USE_ZSQLITE}
     dsZSqlite,
     {$ENDIF}
@@ -97,6 +98,7 @@ begin
     dsCrypto: Result := 'Encryption (AES-256-CBC BCrypt)';
     dsSqlite: Result := 'SQLite WAL (Read/Write)';
     dsSqlitePooled: Result := 'SQLite WAL (Reused Connection)';
+    dsSqliteNative: Result := 'SQLite WAL (MWQ Native sqlite3)';
     {$IFDEF USE_ZSQLITE}
     dsZSqlite: Result := 'SQLite WAL (ZSqlitePool Native)';
     {$ENDIF}

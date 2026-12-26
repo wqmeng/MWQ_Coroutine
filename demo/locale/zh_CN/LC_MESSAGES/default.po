@@ -88,6 +88,9 @@ msgstr "SQLite WAL（并发读写）"
 msgid "SQLite WAL (Reused Connection)"
 msgstr "SQLite WAL（长连接复用）"
 
+msgid "SQLite WAL (MWQ Native sqlite3)"
+msgstr "SQLite WAL（原生 sqlite3 直连）"
+
 msgid "SQLite WAL (ZSqlitePool Native)"
 msgstr "SQLite WAL（ZSqlitePool 原生连接池）"
 

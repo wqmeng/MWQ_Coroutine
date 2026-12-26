@@ -75,6 +75,7 @@ uses
   MWQ.Coroutine.Scheduler,
   MWQ.Coroutine.Future,
   MWQ.Coroutine.Request,
+  MWQ.Coroutine.SqliteNative,
   Demo.Coro.Crypto,
   Demo.Coro.SvgData,
   Demo.Coro.HttpServer;
@@ -104,6 +105,14 @@ type
   end;
   {$ENDIF}
 
+  PSharedNativeSqlite = ^TSharedNativeSqlite;
+  TSharedNativeSqlite = record
+    Pool: TCoroSqlitePool;
+    Conn: TCoroSqliteConn;
+    StmtInsert: TCoroSqliteStmt;
+    StmtSelect: TCoroSqliteStmt;
+  end;
+
   PWorkUnit = ^TWorkUnit;
   TWorkUnit = record
     Scenario: TDemoScenarioId;
@@ -112,6 +121,7 @@ type
     ServerPort: Word;
     DbPath: string;
     SharedSqlite: PSharedSqlite;
+    SharedNativeSqlite: PSharedNativeSqlite;
     {$IFDEF USE_ZSQLITE}
     ZSqlitePool: TZSqlitePool;
     {$ENDIF}
@@ -222,6 +232,7 @@ begin
     dsCrypto: Result := 64 * AScale;
     dsSqlite: Result := 12 * AScale;
     dsSqlitePooled: Result := 12 * AScale;
+    dsSqliteNative: Result := 12 * AScale;
     {$IFDEF USE_ZSQLITE}
     dsZSqlite: Result := 12 * AScale;
     {$ENDIF}
@@ -772,6 +783,76 @@ begin
   end;
 end;
 
+procedure InitSharedNativeSqlite(const ADbPath, ALibPath: string;
+  out AShared: TSharedNativeSqlite);
+begin
+  SysUtils.DeleteFile(ADbPath);
+  SysUtils.DeleteFile(ADbPath + '-wal');
+  SysUtils.DeleteFile(ADbPath + '-shm');
+  FillChar(AShared, SizeOf(AShared), 0);
+  AShared.Pool := TCoroSqlitePool.Create(ADbPath, ALibPath, 1, 5000);
+  try
+    AShared.Conn := AShared.Pool.Acquire;
+    AShared.Conn.Exec('PRAGMA journal_mode=WAL;');
+    AShared.Conn.Exec('PRAGMA synchronous=NORMAL;');
+    AShared.Conn.Exec('CREATE TABLE IF NOT EXISTS bench (id INTEGER PRIMARY KEY, val TEXT);');
+    AShared.StmtInsert := AShared.Conn.Prepare('INSERT OR REPLACE INTO bench (id, val) VALUES (?, ?)');
+    AShared.StmtSelect := AShared.Conn.Prepare('SELECT val FROM bench WHERE id = ?');
+  except
+    AShared.StmtSelect.Free;
+    AShared.StmtInsert.Free;
+    if AShared.Conn <> nil then
+      AShared.Pool.Release(AShared.Conn);
+    AShared.Pool.Free;
+    FillChar(AShared, SizeOf(AShared), 0);
+    raise;
+  end;
+end;
+
+procedure FreeSharedNativeSqlite(var AShared: TSharedNativeSqlite);
+begin
+  AShared.StmtSelect.Free;
+  AShared.StmtInsert.Free;
+  if (AShared.Pool <> nil) and (AShared.Conn <> nil) then
+    AShared.Pool.Release(AShared.Conn);
+  AShared.Pool.Free;
+  FillChar(AShared, SizeOf(AShared), 0);
+end;
+
+procedure ExecuteSqliteNativeUnit(AUnit: PWorkUnit);
+var
+  LExpected: string;
+  LS: PSharedNativeSqlite;
+begin
+  LExpected := 'row-' + IntToStr(AUnit^.Index);
+  LS := AUnit^.SharedNativeSqlite;
+  GSqliteWriteLock.Enter;
+  try
+    LS^.Conn.BeginTransaction;
+    try
+      LS^.StmtInsert.Reset;
+      LS^.StmtInsert.BindInt64(1, AUnit^.Index);
+      LS^.StmtInsert.BindText(2, LExpected);
+      LS^.StmtInsert.ExecStep;
+      LS^.Conn.Commit;
+    except
+      LS^.Conn.Rollback;
+      raise;
+    end;
+
+    LS^.StmtSelect.Reset;
+    LS^.StmtSelect.BindInt64(1, AUnit^.Index);
+    try
+      if (not LS^.StmtSelect.StepRow) or (LS^.StmtSelect.ColumnText(0) <> LExpected) then
+        raise Exception.Create('Native SQLite read mismatch');
+    finally
+      LS^.StmtSelect.Reset;
+    end;
+  finally
+    GSqliteWriteLock.Leave;
+  end;
+end;
+
 {$IFDEF USE_ZSQLITE}
 procedure InitDemoZSqliteDb(const ADbPath, ADllPath: string; AMaxPool: Integer;
   out APool: TZSqlitePool);
@@ -935,6 +1016,7 @@ begin
       dsCrypto: ExecuteCryptoUnit(AUnit);
       dsSqlite: ExecuteSqliteUnit(AUnit);
       dsSqlitePooled: ExecuteSqlitePooledUnit(AUnit);
+      dsSqliteNative: ExecuteSqliteNativeUnit(AUnit);
       {$IFDEF USE_ZSQLITE}
       dsZSqlite: ExecuteZSqliteUnit(AUnit);
       {$ENDIF}
@@ -1132,6 +1214,8 @@ var
   LDbPath: string;
   LSharedSqlite: TSharedSqlite;
   LHasSharedSqlite: Boolean;
+  LSharedNative: TSharedNativeSqlite;
+  LHasSharedNative: Boolean;
   {$IFNDEF FPC}
   LDriverLink: TFDPhysSQLiteDriverLink;
   {$ENDIF}
@@ -1156,6 +1240,8 @@ begin
   LDbPath := '';
   FillChar(LSharedSqlite, SizeOf(LSharedSqlite), 0);
   LHasSharedSqlite := False;
+  FillChar(LSharedNative, SizeOf(LSharedNative), 0);
+  LHasSharedNative := False;
 
   {$IFNDEF FPC}
   LDriverLink := nil;
@@ -1193,6 +1279,21 @@ begin
       end;
     end;
   end;
+  if AScenario = dsSqliteNative then
+  begin
+    LDbPath := IncludeTrailingPathDelimiter(AConfig.TempDir) + 'coro_demo_native.db';
+    try
+      InitSharedNativeSqlite(LDbPath, AConfig.SqliteDllPath, LSharedNative);
+      LHasSharedNative := True;
+    except
+      on E: Exception do
+      begin
+        Result.Success := False;
+        Result.ErrorMessage := E.ClassName + ': ' + E.Message;
+        Exit;
+      end;
+    end;
+  end;
   {$IFDEF USE_ZSQLITE}
   if AScenario = dsZSqlite then
   begin
@@ -1226,6 +1327,10 @@ begin
         LUnits[I]^.SharedSqlite := @LSharedSqlite
       else
         LUnits[I]^.SharedSqlite := nil;
+      if LHasSharedNative then
+        LUnits[I]^.SharedNativeSqlite := @LSharedNative
+      else
+        LUnits[I]^.SharedNativeSqlite := nil;
       {$IFDEF USE_ZSQLITE}
       LUnits[I]^.ZSqlitePool := LZSqlitePool;
       {$ENDIF}
@@ -1334,6 +1439,8 @@ begin
     LUnitPool.Free;
     if LHasSharedSqlite then
       FreeSharedSqlite(LSharedSqlite);
+    if LHasSharedNative then
+      FreeSharedNativeSqlite(LSharedNative);
     {$IFDEF USE_ZSQLITE}
     if LZSqlitePool <> nil then
     begin

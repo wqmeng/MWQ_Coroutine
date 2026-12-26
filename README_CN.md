@@ -24,7 +24,8 @@ MWQ_Coroutine 是面向 Delphi 和 Free Pascal（含 Lazarus）的通用无栈�
 - **Demo 线程池与界面修复（`v1.2.1-gui-stress-demos`）：** 将每场景建/毁线程与 `Sleep(1)` 轮询替换为常驻 4 线程环形缓冲池与 `TEvent` 唤醒；提高纯 CPU 场景工作量；捕获 `InitDemoSqliteDb` 异常避免弹窗；修复柱状图文字重叠、FMX `Canvas.Clear` 抹除 `FpnlSvg` 预览区，以及顶部心跳拆分为传统/协程最大卡顿。全部 5 个目标 `10/10`（`Failed=0`）。
 - **SQLite 三方对照场景（含可选 `-dUSE_ZSQLITE` Win64）：** 在不改动 `src/` 与外部仓库的前提下，新增 `dsSqlitePooled`（长连接复用 + 预编译查询）与可选 `dsZSqlite`（引用 `D:\rad\zbar.async` 的 `zbar.db.sqlite.pas` + `TZSqlitePool`），与 FireDAC `dsSqlite` 同台对比。480 ops 实测拆解：长连接复用把 FireDAC 协程耗时从 `3945 ms` 降至 `312 ms`（**12.7x**），原生 `sqlite3.dll` 直调进一步降至 `31.5 ms`（**比长连接 FireDAC 再快 9.9x–13.5x**）。全部 5 个目标通过（`VCL64`/`FMX64` `12/12`，`VCL32`/`FMX32`/`LAZ64` `11/11`，`Failed=0`）。
 - **暂缓：** M4 TradeHub 宿主试点暂缓，保持 TradeHub、`MWQ_StockPack` 与 `MWQ_ThreadPool` 原状稳定运行。
-- **状态：** 已在 `v1.2.1-gui-stress-demos` 暂停，待确认后进入第二阶段（M6 Pascal 源码转换器）。
+- **跨平台原生 SQLite 适配器（`v1.3.0-sqlite-native`）：** 新增零外部依赖的 `adapters/MWQ.Coroutine.SqliteNative.pas`（`TCoroSqliteConn`、支持 `Reset` 复用的 `TCoroSqliteStmt`、`TCoroSqlitePool`），通过 `cdecl` C ABI 动态加载 `sqlite3.dll`（Windows）或 `libsqlite3.so`/`libsqlite3.dylib`（POSIX/Android），同时支持 Delphi 与 FPC/Lazarus。已将 `dsSqliteNative` 接入全部 5 个 GUI Demo（不改动 `src/`）：480 次 WAL 写读实测 Delphi Win64 仅 **`6.13 / 10.03 ms`**（比每次重开 FireDAC 快 **138x / 334x**，比 `ZSqlitePool` 快 **3.9x**），FPC/Lazarus Win64 仅 **`4.00 / 12.00 ms`**。
+- **状态：** 已在 `v1.3.0-sqlite-native` 暂停，待确认后进入第二阶段（M6 Pascal 源码转换器）。
 
 ## 开发计划与进度
 

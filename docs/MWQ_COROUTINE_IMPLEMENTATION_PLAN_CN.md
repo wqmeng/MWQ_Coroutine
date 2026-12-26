@@ -405,6 +405,16 @@ FPC HeapTrc（`-gh`）实测 `2497 分配 / 2497 释放 / 0 未释放块`。短�
 
 全部 5 个 GUI 目标通过 `Failed=0`（`VCL32`/`FMX32`/`LAZ64` `11/11`；启用 `-dUSE_ZSQLITE` 的 `VCL64`/`FMX64` `12/12`）。Lazarus Win64 SQLDB 复用连接后 12 ops 亦从 `24 ms` 降至 `4 ms`/`<1 ms`。结论：**连接复用**先消除了 2.5x–12.7x 开销，**绕过 FireDAC `TDataSet`/`IFDPhys` 直调 `sqlite3.dll`（`SQLITE_OPEN_NOMUTEX`）** 还能再快 **10x–16x**。
 
+**零依赖跨平台原生适配器（`adapters/MWQ.Coroutine.SqliteNative.pas`，`v1.3.0-sqlite-native`，2026-12-27）：**
+新增 `TCoroSqliteConn`、`TCoroSqliteStmt`（支持 `Reset` 复用预编译语句）与 `TCoroSqlitePool`，通过 `cdecl` C ABI 动态加载 `sqlite3.dll`（Windows）或 `libsqlite3.so`/`libsqlite3.dylib`（POSIX/Android），同时兼容 Delphi 与 FPC/Lazarus（`dynlibs`）。全部 5 个 GUI Demo 均已接入 `dsSqliteNative`（`VCL32`/`FMX32`/`LAZ64` `12/12`；启用 `-dUSE_ZSQLITE` 的 `VCL64`/`FMX64` `13/13`，全部 `Failed=0`，零警告）：
+
+| 实现（480 次 WAL 写读） | Delphi Win64（传统 / 协程） | FPC/Lazarus Win64（传统 / 协程） |
+|---|---|---|
+| 每次重开 FireDAC / SQLDB | 843.92 / 3350.28 ms | 872.00 / 940.00 ms |
+| 长连接复用 FireDAC / SQLDB | 287.71 / 275.57 ms | 60.00 / 68.00 ms |
+| `ZSqlitePool`（仅 Win64，每句 `prepare_v2`） | 23.88 / 38.37 ms | 不支持 |
+| **`MWQ.Coroutine.SqliteNative`（`Reset` 复用）** | **6.13 / 10.03 ms** | **4.00 / 12.00 ms** |
+
 ## 9. M6　按需增加 Pascal 源码转换器
 
 **启动条件**　M4 的试点表明手写状态机在循环、嵌套等待或错误清理中反复出错，且 M1–M3 的运行接口已经稳定。用最小真实案例决定语法范围。宿主转换器不改变 DWScript 内部的暂停能力。
