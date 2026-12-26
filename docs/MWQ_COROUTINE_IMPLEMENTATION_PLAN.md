@@ -2,7 +2,7 @@
 
 [Chinese supplement](MWQ_COROUTINE_IMPLEMENTATION_PLAN_CN.md)
 
-> **Status** **Phase 1 milestone `v1.0.0-runtime-core` reached.** Isolated ecosystem library integration acceptance tests (File/IOCP, HTTP, SQLite WAL, CrossSocket, and read-only `MWQ.ThreadPool` adapter) are starting inside `MWQ_Coroutine` without modifying external repositories. **M4 TradeHub host pilot is deferred** to keep TradeHub unchanged and stable. Section 10.1 reports results from standalone probes.
+> **Status** **Major milestone `v1.1.0-io-acceptance` reached — paused before Phase 2.** Phase 1 pure stackless coroutine runtime core (`v1.0.0-runtime-core`: `43/43` core tests) and isolated ecosystem integration acceptance tests (`CoroIoTests.dpr`: DCC32 `8/8`, DCC64 `8/8`, FPC 3.2.2 Win32 `7/7`; `CoroDelphiTests.dpr`: DCC32 `5/5`, DCC64 `5/5`) are verified without modifying any external repository. **M4 TradeHub host pilot is deferred** to keep TradeHub unchanged and stable. Paused awaiting confirmation to begin Phase 2 (M6 Pascal source translator). Section 10.1 reports results from standalone probes.
 >
 > **Maintenance** Since 2026-12-26, this English document has been the authoritative record of development progress, acceptance results, and plan revisions in this repository. Keep the Chinese supplement in sync. The original TradeHub plan is archived. Commit `8c4eea1` preserves the full text as imported.
 
@@ -350,6 +350,12 @@ Use the existing nonblocking path as the primary baseline. Report only measured 
 - [ ] Map each output line to the original file, line, column, and state number. Section 10.1 confirms that FPC 3.2.2 ignores `{$LINE}`. Delphi targets may emit `{$LINE}`, but all generated code should include source location comments or a separate SourceMap. With identical input events, compare results, resume order, and destruction order between generated code and the handwritten state machine. Negative cases must identify the original input location. Never silently change semantics.
 
 ## 10. Verification records and reproduction steps
+
+- [x] **Verify isolated ecosystem integration acceptance (`v1.1.0-io-acceptance`, 2026-12-26).** Verified without modifying external repositories:
+  - File streams, Windows IOCP (8 concurrent 4 KiB reads), and named-pipe `CancelIoEx` (`tests/integration/Test.Coro.IO.Files.pas`): passed on DCC32, DCC64, and FPC 3.2.2 Win32.
+  - Localhost HTTP (`tests/integration/Test.Coro.IO.Http.pas`): Delphi `THTTPClient.Get` / `BeginGet` and FPC `TFPHTTPClient.Get` passed across all targets.
+  - SQLite WAL (`tests/integration/Test.Coro.IO.Sqlite.pas`): FireDAC (`SharedCache=False`, `LockingMode=Normal`, `JournalMode=WAL`) and FPC SQLDB (`stoUseImplicit` to enable WAL) passed timeout + delayed commit/rollback with independent verification (1 row on commit, 0 on rollback).
+  - Read-only `MWQ.ThreadPool` adapter (`adapters/MWQ.Coroutine.ThreadPool.pas`, `tests/delphi/Test.Coro.ThreadPool.pas`) and `CrossSocket` loopback echo (`tests/delphi/Test.Coro.CrossSocket.pas`): passed `5/5` on DCC32 and DCC64. Confirmed that `TCommonThreadPool` enforces mutual exclusion per `Task.Key` across multiple workers, whereas strict FIFO requires `MaxWorkers=1` or adapter-side chaining.
 
 ### 10.1 Standalone probes completed during the review
 

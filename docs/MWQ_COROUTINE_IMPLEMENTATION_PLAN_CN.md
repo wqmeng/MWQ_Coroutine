@@ -2,7 +2,7 @@
 
 [英文主文档](MWQ_COROUTINE_IMPLEMENTATION_PLAN.md)
 
-> **当前进度**　**第一阶段里程碑 `v1.0.0-runtime-core` 已达成。** 现已在 `MWQ_Coroutine` 仓库内启动隔离的常用库异步对接验收测试（文件流/IOCP、HTTP、SQLite WAL、CrossSocket 与只读 `MWQ.ThreadPool` 适配器），不修改任何外部仓库。**M4 TradeHub 宿主试点暂缓**，以保持 TradeHub 原框架稳定运行。第 10.1 节记录的是独立探针结果。
+> **当前进度**　**重大里程碑 `v1.1.0-io-acceptance` 已达成——进入第二阶段前暂停。** 第一阶段纯无栈协程运行库内核（`v1.0.0-runtime-core`：`43/43` 核心测试）及隔离的常用库异步对接验收（`CoroIoTests.dpr`：DCC32 `8/8`、DCC64 `8/8`、FPC 3.2.2 Win32 `7/7`；`CoroDelphiTests.dpr`：DCC32 `5/5`、DCC64 `5/5`）均已在不修改外部仓库的前提下通过验收。**M4 TradeHub 宿主试点暂缓**，以保持 TradeHub 原框架稳定运行。现已暂停等待确认进入第二阶段（M6 Pascal 源码转换器）。第 10.1 节记录的是独立探针结果。
 >
 > **维护约定**　自 2026-12-26 起，协程库的开发进度、验收结果与计划修订统一以本仓库的英文主文档为准，本中文补充版同步维护。TradeHub 原计划已归档，迁入时的完整原文见提交 `8c4eea1`。
 
@@ -350,6 +350,12 @@ end;
 - [ ] 生成“输出行号 → 原文件、行列、状态号”映射；因第 10.1 节已证实 FPC 3.2.2 会忽略 `{$LINE}`，除在 Delphi 目标可选输出 `{$LINE}` 外，所有生成代码都应附带原位置注释或独立 SourceMap。对相同输入事件比较生成代码和手写状态机的结果、恢复顺序和析构顺序。负例必须定位到原输入，不能静默改变语义。
 
 ## 10. 验证记录与复现入口
+
+- [x] **隔离的常用库异步对接验收已达成（`v1.1.0-io-acceptance`，2026-12-26）。** 未修改任何外部仓库：
+  - 文件流、Windows IOCP（8 路并发 4 KiB 读取）与命名管道 `CancelIoEx`（`tests/integration/Test.Coro.IO.Files.pas`）：DCC32、DCC64 与 FPC 3.2.2 Win32 全部通过。
+  - 本机 HTTP（`tests/integration/Test.Coro.IO.Http.pas`）：Delphi `THTTPClient.Get` / `BeginGet` 与 FPC `TFPHTTPClient.Get` 全部通过。
+  - SQLite WAL（`tests/integration/Test.Coro.IO.Sqlite.pas`）：FireDAC（`SharedCache=False`、`LockingMode=Normal`、`JournalMode=WAL`）与 FPC SQLDB（`stoUseImplicit` 开启 WAL）均通过超时后延时提交/回滚及独立读验证（提交 1 行、回滚 0 行）。
+  - 只读 `MWQ.ThreadPool` 适配器（`adapters/MWQ.Coroutine.ThreadPool.pas`、`tests/delphi/Test.Coro.ThreadPool.pas`）与 `CrossSocket` 本机回环回显（`tests/delphi/Test.Coro.CrossSocket.pas`）：DCC32 与 DCC64 均 `5/5` 通过。并实测确认 `TCommonThreadPool` 多工作线程下对同 `Task.Key` 保证互斥执行，严格 FIFO 需设 `MaxWorkers=1` 或由适配层串行排队。
 
 ### 10.1 复核时已完成的独立探针
 
