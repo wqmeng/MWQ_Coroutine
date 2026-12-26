@@ -1,0 +1,386 @@
+# MWQ.Coroutine 无栈协程与 TradeHub 策略接入实施计划
+
+> 2026-12-26 · 已完成设计复核、文档审核与二次复评修订，实施尚未开始。执行时按 M1 到 M6 逐项勾选，每项先写失败用例，再实现并记录验证结果。需要按任务推进时可使用 `executing-plans`。
+
+**目标**　在 Delphi 和 Lazarus/FPC 之间共用一套无栈调度内核。TradeHub 保留现有 DWScript 脚本、策略执行顺序、资金和持仓语义，逐步把任务之间的等待交给调度器。
+
+**架构**　每个调度器由一个所属线程驱动。工作线程继续通过 `MWQ.ThreadPool` 执行完整业务任务，完成后向所属调度器投递事件。第二阶段根据真实业务需求，把受限的 Pascal 协程语法转换成同一套运行库可执行的状态机。
+
+**验证基线**　Delphi 13 DCC32 / DCC64 37.0、FPC 3.2.2 Win32 Delphi 模式。核心测试使用普通 Pascal 断言，TradeHub 集成测试使用现有 DUnitX 工程。Lazarus IDE、其他目标平台和实际策略回放单独验收。
+
+---
+
+## 1. 交付顺序与退出条件
+
+| 阶段 | 交付 | 进入下一步的条件 |
+|---|---|---|
+| 第一阶段 M1 | 单线程调度、帧、句柄、定时器、模拟时钟 | 三个编译目标都能运行相同测试，过期唤醒无效，资源只释放一次 |
+| 第一阶段 M2 | Future、组合等待、超时、取消、错误传播 | 任意完成顺序下，每次等待只恢复一次，每个任务只有一个终态 |
+| 第一阶段 M3 | 跨线程投递、线程池适配、I/O 接入约束、停机和统计 | 阻塞任务不拖停调度，拒绝入队、取消、清队及迟到回调都能收尾 |
+| 第一阶段 M4 | 数据就绪等待试点、完整策略任务接入 | 同一批沙箱数据逐事件对照一致，且能安全切回旧路径 |
+| 第一阶段 M5 | 性能评估及按需优化 | 记录延迟、占用和吞吐量，只有可复现的瓶颈才引入复杂内存池 |
+| 第二阶段 M6 | 可选的 Pascal 源码转换器 | 生成代码与手写状态机的事件轨迹一致，错误可定位到源文件 |
+
+**第一阶段可以独立交付。** 先完成可复用运行库和一条真实业务路径。第一版不做有栈切换、工作窃取、通用协程局部变量字典、DWScript 内核改造或脚本替换。只要手写状态机易于维护，就可以暂缓 M6。
+
+## 2. 现状与接入约束
+
+核查基线原为 TradeHub `75a1246`、MWQ_StockPack `8a20706` 和 MWQ_ThreadPool `26066d9`；2026-12-26 文档审核时仓库当前 HEAD 为 TradeHub `98aaf83`、MWQ_StockPack `9b124df`、MWQ_ThreadPool `26066d9`、MWQ_MiscPack `5c48fcd`（已复核 `FMX.SymbolProvider.pas` 第 7.1 节行号与 `MWQ.ThreadPool.Common.pas`）。下表的行号用于定位当时的源码，实施前按符号复核当前分支。两个依赖仓库与 TradeHub 同级。
+
+| 仓库与源码位置 | 已核对的行为 | 实施约束 |
+|---|---|---|
+| MWQ_StockPack `src/Client/MWQ.Client.TaskKinds.pas` 396–529、855–870 | 客户端按 `ASymbolKey` 串行排队。实时 300 的上限为 8，模拟 301 的上限为 1 | 保留同一股票对象的 FIFO 及任务配额。组合回测另有任务类型 310 |
+| MWQ_StockPack `src/View/FMX.SymbolProvider.pas` 9220–9253、9820 起 | 入队键为 `UIntPtr(ASymbolItem)`。执行前取得股票租约及 Provider、Market 访问权，`DoApplyStrategy` 遍历策略 | 同一股票上的不同策略仍须按原顺序执行。不要把业务索引 `SymbolID + StrategyID` 直接改作并发键 |
+| MWQ_StockPack `src/Script/MWQ.Script.EvaluatorBase.pas` 172–237 | `GCurrentScriptEvaluationFrame` 为 `threadvar`，进入和退出时维护帧链 | `BeginEvaluation` 到 `EndEvaluation` 期间保持同一工作线程，禁止挂起 |
+| MWQ_StockPack `src/Script/MWQ.Script.EvaluatorDWScript.pas` 1417–1514 | `EvaluateBooleanCompiled` 同步执行 `BeginProgram → Eval → EndProgram` | 保持现有脚本入口、异常路径和执行器清理顺序 |
+| MWQ_StockPack `src/Strategy/FMX.TradeExpression.pas` 770–784、3103–3236 | `GetThreadExecutionState` 按线程 ID 取状态。求值后还回写仓位限制、信号时间、交易原因、回测数据及模拟成交价 | 在原任务内完成回写和临时资源回收。只跨线程传递 `Eval:Boolean` 会遗漏这些信息 |
+| MWQ_ThreadPool `src/MWQ.ThreadPool.Common.pas` 693–748、1055–1079、1457–1476 | 非零 `Task.Key` 加互斥锁。`FSuccess := FFunc()` 表示工作是否成功。Worker 循环（700–728）在持有键锁期间同步执行 `Sleep(BackoffMs(LRetry))` 重试；736 行在 `trFailed` 时仍递增 `Completed`；738 行 `DoTaskFinished` 早于 `LeaveKey`（742）、`Task.Cleanup`（744）与 `LeaveKind`（748）触发 | 任务成功与策略信号分开传递；适配器默认 `CanRetry = False`（退避交回协程定时器）；成败统计以适配器自身终态为准。完成回调只投递消息，不内联恢复协程，且同键/同配额立即再提交要容忍旧锁与配额释放窗口 |
+| 同一单元 1201–1216、1250–1301、1370–1400、2123–2156、2198–2254 | 暂停接收时 `Enqueue`（1257）直接返回，限流且 `FDropTaskOnThrottle` 为真时（1294–1299）静默丢弃；停机时 `DoTaskFinished`（1210）直接返回。`_Stop(Wait)`（2198–2254）仅在 `Wait=True` 时等待 Worker 并清空 `FQueues` / `FQuotaQueues`（且在持有 `FQueueLocks[P]` / `FQuotaCS` 期间释放任务接口），而 `Wait=False` 仍会置 `FStopped := True`，导致后续再次调用 `Stop(True)` 直接退出。`_CancelByOwner`（2123–2156）仅遍历 `FQueues`，不遍历 `FQuotaQueues` | `EnqueueProc` 返回不能证明任务已被接收。适配器禁止依赖 `Stop(False)`、`CancelByOwner` 或任务析构证明所有请求已退出，须维护独立在途跟踪表；析构兜底不得同步进入 Scheduler 或再次获取线程池锁 |
+
+相关项目文档包括 [DWScript 交易脚本指南](../client/docs/dwscript-trading-script-guide.md)、[沙箱数据库隔离](../client/docs/sandbox-database-isolation.md)、[TradeHub MCP 接口](../client/docs/tradehub-mcp.md) 和 [Bar 缓存与生命周期](BAR_CACHE_AND_DATA_LIFECYCLE_PLAN.md)。
+
+## 3. 模块边界与执行路径
+
+建议在与 TradeHub 同级的独立项目 `MWQ_Coroutine/` 中放置通用运行库。以下是拟新增的文件布局，当前尚未创建。通用库不反向引用 TradeHub 或 StockPack。
+
+| 路径（相对 MWQ_Coroutine） | 职责 |
+|---|---|
+| `src/MWQ.Coroutine.Types.pas`、`src/MWQ.Coroutine.Core.pas` | 句柄、等待令牌、状态、帧所有权、恢复与释放 |
+| `src/MWQ.Coroutine.Scheduler.pas`、`src/MWQ.Coroutine.Timer.pas`、`src/MWQ.Coroutine.Clock.pas` | 就绪环形队列、定时最小堆、时钟和单步调度 |
+| `src/MWQ.Coroutine.Event.pas`、`src/MWQ.Coroutine.Future.pas`、`src/MWQ.Coroutine.Cancel.pas` | 事件订阅、结果生命周期、等待竞争和取消 |
+| `src/MWQ.Coroutine.Inbox.pas`、`src/MWQ.Coroutine.Stats.pas` | 跨线程收件队列、只读统计快照 |
+| `adapters/MWQ.Coroutine.ThreadPool.pas` | Delphi 专用适配器，绑定现有命名任务、配额、租约及完成事件 |
+| `tests/CoroTests.dpr`、`tests/common/`、`tests/delphi/` | 跨编译器控制台入口、共同测试、线程池集成测试 |
+| `compiler/MWQ.Coroutine.Compiler.dpr`、`compiler/tests/` | M6 才创建的独立转换工具及样例 |
+
+核心仅使用两套编译器共用的 Pascal 语法、RTL、普通函数指针或 `of object`。核心不依赖 Spring、LogBridge、匿名方法、DWScript、界面框架、系统 Fiber 或汇编。FPC 先用同步假执行器验证接口，按实际需要另接工作线程后端。
+
+```text
+行情、数据到达、取消、定时器
+             ↓
+     所属 Scheduler ──── 短步骤 Resume，注册下一次等待
+             ↓
+     原有按股票排队入口 ── MWQ.ThreadPool 的已注册任务类型
+             ↓
+     工作线程执行完整策略任务
+     获取使用权 → DoApplyStrategy → 脚本求值及业务回写 → 按原顺序清理
+             ↓
+     投递完成消息 → Inbox → 所属 Scheduler 验证令牌 → ReadyQueue
+```
+
+- **单一写入者**　只有所属线程修改 Frame、状态、队列、定时堆和等待表。MPSC 表示多生产者、单消费者，第一版可用短锁保护收件队列。锁内不调用用户代码，不析构业务对象。
+- **协作式调度**　一次 `Resume` 只运行到下一个显式暂停点或终态。`Yield` 和 `Sleep(0)` 排到队尾，子任务完成也经队列恢复父任务，避免递归调用。调度预算只能在步骤之间生效。
+- **跨线程边界**　工作线程携带稳定的请求标识、必要的输入及租约。禁止持有业务锁、`Task.Key` 或行情读锁同步等待另一个任务。界面操作交回主线程，指标读取遵循现有 Snap 切换。
+- **顺序边界**　复用现有股票 FIFO 时，由原入口派发任务一次。禁止在已持有同键的任务内再提交同键工作并等待，也不要让两套队列分别放行同一股票的下一笔任务。
+
+### 3.1 按调用方式选择 I/O 接入路径
+
+无栈协程只能在显式暂停点让出线程。同步调用即使返回值包装成 Future，仍会占用执行它的线程。
+先查清借用资源、提交、取结果和释放各步是否会阻塞，再选择下表中的路径。
+M3 只实现共用的投递与收尾机制。具体适配器随业务接入，核心不依赖网络库、数据库驱动或平台 API。
+
+| 场景 | 首选路径 | 资源与并发约束 |
+|---|---|---|
+| 文件与压缩 | `TFileStream`、`TBufferedFileStream`、`TFile` 及压缩流交给有并发上限的工作任务 | 打开、读写、刷新、关闭均在任务内完成。大文件分块并限制在途字节数，内存映射也可能因缺页停顿 |
+| 内存流 | 独占的 `TMemoryStream`、`TBytesStream` 只在调度线程做短操作 | 不在共享流的 `Seek` 与读写之间挂起。并发读取用独立流或明确偏移量的读取接口，保留原 `TStream` 同步语义 |
+| 同步 HTTP | Indy `TIdHTTP.Get`、`THTTPClient.Get`、FPC `TFPHTTPClient.Get` 由工作线程执行 | 客户端借用、请求、读取响应和归还在同一任务内。池满时调度器仍能运行 |
+| 事件式网络 | CrossSocket、`THTTPClient.BeginGet` 等通过回调投递完成事件 | 接收数据在回调返回前复制或取得所有权。按接口约定保活借出的流和发送缓冲。发送成功与对端业务确认分别记录 |
+| 同步数据库 | FireDAC、FPC SQLDB 等同步调用由 Repository 在一个工作任务内完成借连接、查询、取数、提交或回滚、归还 | 独占本次连接及关联查询，事务内不挂起。返回脱离连接的结果快照或有界批次，禁止跨线程传递活动数据集 |
+| 可选异步后端 | 按需评估 Windows IOCP、FireDAC `amAsync` 或数据库驱动的非阻塞接口 | 每个在途文件请求独占 `OVERLAPPED` 和缓冲区。FireDAC 并行查询使用独立连接，验证取数、错误通知和宿主主线程的同步处理 |
+
+**其他库按同一规则评估。** ZeosLib、mORMot2 的同步数据库接口优先复用连接管理和工作线程。
+PostgreSQL、MySQL、Firebird 按实际驱动及版本核对异步能力，分别测试连接、执行、取数和取消。
+这些候选库尚未纳入第 10.1 节的运行验证。
+
+**线程锁的使用范围。** 保留第三方库内部的锁。业务代码持有 `TCriticalSection`、
+`TMonitor` 或读写锁时，禁止执行 `Await`、`Yield` 或返回挂起状态。同一线程上的其他协程
+可能重入递归锁，也可能被非递归锁阻塞。需要跨暂停点串行时，优先使用所属调度器的排队机制。
+禁止在 `Resume` 内用 `TThread.Sleep`、阻塞式 `WaitFor` 或 `Acquire` 等待资源。
+
+**项目接入点。** 以下为 I/O 复核时的版本。沿用原有任务及资源管理入口，避免重复排队。
+
+| 源码位置 | 已核对的行为与接入要求 |
+|---|---|
+| MWQ_MiscPack `5c48fcd`，`src/Pool/MWQ.Pool.HttpClientPool.pas` 134–150 | `Acquire` 先调用 `FSemaphore.Acquire`。即使后续使用异步 HTTP，也要把可能阻塞的借用移出调度线程 |
+| MWQ_StockPack `9b124df`，`src/DB/MWQ.DB.ConnCache.SQLite.pas` 303–325、516–574 | 已启用 WAL 和 `BusyTimeout=5000`。写连接被占用时，缓存另有 `Sleep(1)` 重试循环，驱动超时不限制该循环。SQLite 通过 Repository 访问，同一库串行写入 |
+| 同版 `src/Client/MWQ.Client.TaskKinds.pas` 564–628、879–894 | 复用 `EnqueueClientDbPersist`（303，最多 1 个工作线程）与 `EnqueueClientDbRead`（309，最多 2 个），用 `AContextLease` 保活任务上下文 |
+| `D:\rad\Delphi-Cross-Socket` 的 `21a0a94`，`Net/LIFECYCLE.md` 8–10、57–73 | 回调可能同步触发或处于接收锁内。保留现有 SlabPool、RingBuffer、SpillRing 和 MarketDataConsumer，优先接入连接、重连、订阅及请求响应，避免逐 Tick 创建 Future |
+
+## 4. M1　先跑通一个可重复的暂停与恢复周期
+
+**改动范围**　Types、Core、Clock、Timer、Scheduler 和 `tests/common/Test.Coro.Core.pas`。先约定源码契约，字段排列和字节数可随编译目标变化。以下类型是拟议接口。
+
+```pascal
+type
+  TCoroHandle = record
+    Index: Cardinal;
+    Generation: Cardinal;
+  end;
+
+  TCoroWaitToken = record
+    Handle: TCoroHandle;
+    WaitSequence: UInt64;
+  end;
+
+  TCoroStep = (crYielded, crSuspended, crCompleted, crFailed, crCancelled);
+  TCoroFutureStatus = (fsPending, fsSucceeded, fsFailed, fsCancelled);
+  TCoroWaitResult = (wrCompleted, wrTimeout, wrCancelled);
+  PCoroContext = ^TCoroContext;
+  TCoroContext = record
+    Handle: TCoroHandle;
+    WaitSequence: UInt64;
+    CancelRequested: Boolean;
+    UserData: Pointer; // 供调度器/适配器透传，不指向易失栈内存
+  end;
+  TCoroResume = function(AFrame: Pointer; ACtx: PCoroContext): TCoroStep;
+  TCoroFinalize = procedure(AFrame: Pointer);
+```
+
+`TCoroHandle` 以 `Generation = 0` 保留为无效句柄哨兵，首次分配从 `1` 开始，避免零初始化记录误中槽位 `0`。`TCoroHandle` 只在所属 Scheduler 内有效。跨线程消息还要持有指向该调度器的有效投递端点。业务字段归具体 Frame 所有，调度器持有状态、取消标志、等待序号、回调及 Frame 指针。父子关联使用受校验的句柄。
+
+`TCoroContext`（`ACtx`）仅在本次 `Resume` 调用期间有效：`Handle`、`WaitSequence` 由 Scheduler 维护，`CancelRequested` 对业务侧只读，`UserData` 须明确所有者及释放责任。跨线程任务与异步回调禁止保存 `ACtx` 指针，只允许携带稳定令牌与资源租约。因单线程 Scheduler 在当前 `Resume` 退出前无法处理 Inbox 中的取消请求，长循环必须主动 `Yield` / 挂起让出，不能仅轮询静态 `CancelRequested` 期望实时取消。
+
+- [ ] **约定驱动循环与返回值契约。** Scheduler 暴露单线程非重入的 `Poll(AMaxSteps, AMaxBudgetMs): Integer`，对 Inbox、到期定时器和 ReadyQueue 分别做有限批次处理并共享预算（防止高频 Inbox 投递饿死定时器或就绪队列）。返回契约如下：`ReadyQueue` 非空、`Inbox` 尚有待处理事件、存在已到期实时定时器，或预算耗尽且仍有工作时，**必须返回 `0`**；仅当上述均为空且存在未来到期的实时定时器时，返回距离到期的毫秒数（模拟时钟不驱动 OS 线程休眠）；完全空闲且无实时定时器时返回 `-1`。
+- [ ] **约定防重入与防丢失唤醒。** `Wakeup` 仅负责向宿主请求安排下一轮 `Poll`，**禁止在 `Wakeup` 内直接执行 `Poll`**，且不得在持锁状态下调用。禁止依赖 `TThread.Queue` / `ForceQueue` 必然异步延迟执行（Delphi 主线程调用 `Queue` 会同步执行；FPC 3.2.2 在 `IsMultiThread=False` 时即使 `ForceQueue` 也可能同步执行）。Windows、FMX、VCL、Lazarus 各自实现宿主唤醒适配器。配合原子待处理标志（如 `FWakePending`）与 `FInDispatch` 防重入：调度中收到唤醒须保留标志，且 `Poll` 退出前必须复查 `Inbox` / `ReadyQueue` / 到期定时器，避免唤醒丢失。
+- [ ] **先做跨编译器测试入口。** `tests/CoroTests.dpr` 调用共同测试。断言失败返回非零退出码，测试入口记录所运行的用例与结果。故意让一条断言失败，验证三个目标都能报告失败，再接入下面的用例。
+- [ ] **建立帧生命周期。** 先测接口析构计数，再实现带类型的分配与回收。第一版优先 `New/Dispose`。使用原始内存时按 `GetMem → Initialize(P^) → 写入字段 → Finalize(P^) → FreeMem` 成对处理。显式初始化普通字段。释放回调只负责约定范围内的资源，不能再对同一托管字段重复释放。
+- [ ] **实现单步状态转换与异常兜底。** `Ready → Running → Ready / Waiting / Completed / Failed / Cancelled`。挂起前登记等待，恢复前解除对应订阅。Scheduler 在调用 `Resume` 外层捕获未处理异常，记录错误快照，清理该帧已登记的定时器与事件订阅，并转入 `crFailed`（禁止帧滞留 `Running`）。终态不得重新入队。活跃 Frame 不按值复制，不放进会搬迁元素的数组后长期外借指针。
+- [ ] **实现两级过期检查。** 槽位复用递增 `Generation`（从 `1` 开始，`0` 为无效哨兵），同一帧每次新等待递增 `WaitSequence`。所有竞争同一次等待的事件共用该序号。在所属线程依次检查槽位、非零代数、代数匹配、等待状态和序号。首个有效事件先结束本次等待，再入队。旧事件只释放自身载荷。代数将回绕时退役该槽位。
+- [ ] **实现就绪队列和定时堆。** 环形队列满时保留任务并扩容或明确拒绝尚未接收的新请求，已接收的完成事件不得丢失。定时堆按 `(到期时间, 登记顺序)` 排序，取消时解除登记，或延迟移除并校验令牌。长时间运行要验证失效定时器不会无限累积。
+- [ ] **按时间域测试。** 每个堆只比较同一时间域。实时超时使用单调毫秒，回测使用当前回放 Bar 的时间戳，交易日与开收盘使用市场日历。模拟时间暂停时，网络超时仍由实时端处理。相同模拟时刻先遵循原回放事件顺序，再用登记顺序打破平局。性能计时独立于业务时钟。
+
+**最小可执行断言**　在 `src/MWQ.Coroutine.Core.pas` 的所属线程路径使用以下判定。调用前先从有效端点定位槽位并检查索引范围，随后判定和结束等待要在同一次调度步骤内完成。
+
+```pascal
+function IsCurrentWait(const ACurrent, AIncoming: TCoroWaitToken;
+  AWaiting: Boolean): Boolean;
+begin
+  Result := AWaiting
+    and (AIncoming.Handle.Generation <> 0)
+    and (ACurrent.Handle.Index = AIncoming.Handle.Index)
+    and (ACurrent.Handle.Generation = AIncoming.Handle.Generation)
+    and (ACurrent.WaitSequence = AIncoming.WaitSequence);
+end;
+```
+
+在 `tests/common/Test.Coro.Core.pas` 中先加入以下用例，由测试入口调用。暂时只比较句柄时预期退出码为 12，增加等待序号及非零代数检查后退出码应为 0。
+
+```pascal
+procedure Wake_SecondWait_IgnoresFirstTimer;
+var
+  LNow, LOld: TCoroWaitToken;
+begin
+  LNow.Handle.Index := 3;
+  LNow.Handle.Generation := 7;
+  LNow.WaitSequence := 2;
+  LOld := LNow;
+  LOld.WaitSequence := 1;
+  if not IsCurrentWait(LNow, LNow, True) then Halt(11);
+  if IsCurrentWait(LNow, LOld, True) then Halt(12);
+  if IsCurrentWait(LNow, LNow, False) then Halt(13);
+  LOld := LNow;
+  LOld.Handle.Generation := 6;
+  if IsCurrentWait(LNow, LOld, True) then Halt(14);
+  LNow.Handle.Generation := 0;
+  LOld := LNow;
+  if IsCurrentWait(LNow, LOld, True) then Halt(15);
+end;
+```
+
+**示例实测**　原 4 项断言版本已在 DCC32、DCC64 和 FPC 3.2.2 Win32 通过（去掉等待序号比较均以 12 退出，恢复后以 0 退出）。2026-12-26 二次复评已确认并补充 `AIncoming.Handle.Generation <> 0` 与 `Halt(15)` 双方零代数用例，修正后的 `IsCurrentWait` 与零代数断言已在二次复评中通过三个编译目标验证。仍要用真实调度队列复现下表中的事件顺序。
+
+**调度回归用例**　以下事件序列可直接实现为共同测试。所有用例用可控时钟推进，不依赖系统休眠。
+
+| 用例 | 操作 | 必须观察到 |
+|---|---|---|
+| `Resume_AfterCompletion_DoesNotRunAgain` | 步骤 A、B 各让出一次，C 完成，再次请求恢复 | 轨迹仅有 A、B、C，释放一次 |
+| `Wake_ReusedSlot_IgnoresOldHandle` | A 完成，B 复用同一槽位，再投递 A 的定时器 | B 状态和恢复计数不变 |
+| `Wake_SecondWait_IgnoresFirstTimer` | 行情提前完成等待 1，开始订单等待 2，随后触发等待 1 的定时器 | 仍在等待 2，订单事件只恢复一次 |
+| `Timer_EqualDeadline_PreservesOrder` | 按 B、A、C 登记同一到期时刻，推进到到期前及到期时 | 到期前无输出，到期后为 B、A、C |
+| `Finalize_ReusedFrame_ReleasesManagedFields` | 同一内存循环 1,000 次，含字符串、动态数组、Variant 和接口 | 析构 1,000 次，结束后活跃帧归零，泄漏工具无新增泄漏 |
+| `Wake_ZeroHandle_IsRejected` | 传入全零 `TCoroHandle`（`Index=0, Generation=0`）或双方均为 `Generation=0` 尝试唤醒或取消 | 安全拒绝，槽位 `0` 不受影响 |
+| `Resume_UnhandledException_TransitionsToFailed` | 在 `Resume` 已登记定时器或 Future 订阅后抛出异常并推进调度器 | 帧进入 `Failed` 终态并生成错误快照，订阅与定时器均已清理，不滞留 `Running`，只释放一次 |
+| `Poll_BudgetExhausted_ReturnsZero` | ReadyQueue 数量大于 `AMaxSteps` 且无定时器 | 仅执行预算内步骤并返回 `0`，不得返回 `-1` |
+| `Poll_InboxFlood_TimerStillRuns` | 持续向 Inbox 投递新消息的同时推进定时器到期 | 有限批次切换后到期定时器及 ReadyQueue 仍能执行 |
+| `Poll_ReadyRemaining_DoesNotSleep` | `AMaxSteps` 用尽后仍有就绪协程或未消费 Inbox 事件 | 返回 `0` 让宿主继续调度，不进入休眠 |
+| `Wakeup_DuringDispatch_IsNotLost` | 在 `Poll` 执行期间触发跨线程/同步唤醒 | 退出前复查并保留待处理标志，无丢失唤醒 |
+| `Wakeup_InlineCallback_DoesNotReenter` | 异步接口同步触发失败回调并经 `Wakeup` 通知 | 回调栈内无 `Poll` 重入，失败事件随后仍被消费 |
+| `Wakeup_BeforeSleep_DoesNotGetLost` | 宿主检查空闲后、真正休眠前收到 `Inbox.Post` + `Wakeup` | 宿主立刻醒来并处理该事件 |
+
+## 5. M2　统一等待、结果和取消语义
+
+**改动范围**　Event、Future、Cancel 和 `tests/common/Test.Coro.Wait.pas`。下表为推荐的第一版契约，按此编写测试后再开放给业务。
+
+核心层优先提供非泛型 `TCoroFuture`（携带终态、错误快照、不透明载荷指针及可选释放回调），避免 Delphi 与 FPC 3.2.2 之间的泛型细节差异阻塞内核共用；上层按需叠加薄泛型包装。
+
+| 操作 | 第一版行为 |
+|---|---|
+| `Future / Promise` | Promise 只允许首次终结成功。结果独立于子 Frame，由 Future 保有到最后一个读取者释放。先完成再订阅也必须唤醒 |
+| `WaitAll` | 等待全部分支终结，聚合等待返回 `TCoroWaitResult.wrCompleted`（区别于表示协程结束的 `TCoroStep.crCompleted`），按输入顺序在结果数组中记录每项的 `TCoroFutureStatus`（`fsSucceeded` / `fsFailed` / `fsCancelled`）。空集合立即返回 `wrCompleted`。若后续需 Fail-Fast，作为独立显式选项并注明未完分支的取消策略 |
+| `WaitAny` | 调度器收到的首个有效完成事件胜出。同时已就绪时按输入顺序选取。解除其他订阅，共享任务仍可继续，空集合拒绝 |
+| `Timeout` | 结束当前等待，向调用方返回超时。若外部操作仍在进行，继续由其所有者管理 |
+| `Cancel` | 等待中解除订阅并安排取消清理。运行中设置请求标志，在安全点处理。默认只级联到显式拥有的子任务，且必须通过 `CancelByHandle` 校验 `Generation`，禁止直接访问子 Frame 指针 |
+| `Failed` | 在工作线程的异常处理块内复制错误码、类型、消息和可用堆栈，跨线程传不可变错误快照。避免保留已离开 `except` 的异常对象 |
+
+- [ ] **先测注册竞争。** 覆盖完成早于注册、注册期间完成、完成晚于注册，检查“已完成”与“登记等待者”之间没有丢失通知的空隙。
+- [ ] **再测终态竞争。** 对同一等待枚举完成、超时、取消三者的六种投递顺序。断言唯一获胜者、一次恢复或取消清理、全部订阅解除，迟到载荷只释放一次。
+- [ ] **检查所有权。** 父任务提前退出、两个调用方共享同一 Future、子 Frame 先回收、`WaitAny` 其他分支稍后失败均要覆盖。最后一个读取者退出后无遗留引用。
+- [ ] **检查栈深度。** 串联大量立即完成的子任务，记录恢复调用深度。用就绪队列迭代驱动，禁止子任务完成时递归调用父任务。
+- [ ] **区分外部副作用。** 等待超时或取消后，文件写入、数据库提交或订单仍可能成功。保留请求 ID，由原业务模块核对实际结果。未确认前不自动重试有副作用的操作。
+
+## 6. M3　接入 MWQ.ThreadPool 并验证停机
+
+**改动范围**　Inbox、Stats、ThreadPool 适配器和 `tests/delphi/Test.Coro.ThreadPool.pas`。若现有提交接口无法反馈接收情况，在 `MWQ_ThreadPool/src/MWQ.ThreadPool.Common.pas` 增加兼容的可确认提交路径，保留已有调用方式。
+
+- [ ] **先用假执行器制造失败。** 模拟入队拒绝、接收后未启动、任务异常、重复回调、停机清队和停机后迟到完成。每个已创建的 Future 都要进入唯一终态。
+- [ ] **落实接收契约。** 提交前登记请求 ID、等待令牌及完成端点。明确区分已接收、已拒绝和已撤销。提交异常或拒绝时立即撤销登记并终结 Future。已接收但未执行的工作也要有独立的撤销路径（如请求跟踪表 + 任务对象释放兜底），不能只依赖任务体内的 `finally`、全局 `OnTaskFinished`、`Stop(False)` 或 `_CancelByOwner`（后者不遍历 `FQuotaQueues`）。任务析构兜底仅投递轻量完成消息/标记，禁止同步进入 Scheduler 或再次获取线程池锁。
+- [ ] **分开两个结果。** 将任务状态、可选业务载荷和错误快照分别保存。保留已有任务封装对成功的定义，不把脚本返回值直接接到线程池的 `FSuccess`，也不使用 `TThreadPoolMetrics.Completed` 区分成败（失败任务同样递增 `Completed`）。
+- [ ] **维护线程边界与重试归属。** 在所属线程处理消息，释放锁后再执行用户回调及清理。使用命名任务类型并显式限制最大工作线程数，过量工作排队。适配器任务默认 `CanRetry = False`（由协程定时器做退避，不在持键锁的工作线程内 `Sleep` 重试）；对于订单、数据库提交等有副作用的任务，即使交回协程层也须显式声明是否允许重试，未确认结果前禁止自动重试。完成后若需立即提交同 `Kind`/同 `Key` 后续任务，须验证 `DoTaskFinished` 早于 `LeaveKey`/`LeaveKind` 时的并发与配额行为。禁止 `TTask`、逐请求建线程，以及在持键任务中阻塞等候同键子任务。
+- [ ] **管理在途工作与 Inbox 分阶段策略。** 第一版 Inbox 采用短锁保护，已接收任务预留完成通知节点/槽位；锁内禁止调用用户代码、析构业务对象及等待空位（允许短暂锁竞争，保证已接收请求的终态通知不丢失）。不提前承诺严格无锁或 Wait-Free；M5 压测确认队列锁成为瓶颈后，再评估现有的 `MWQ_MiscPack/src/Pool/MWQ.Pool.VyukovMPSCQueue.pas`（含 FPC 兼容、内存屏障、多平台及停机回收）。请求持有自身的租约和投递端点，工作线程不解引用已取消的 Frame。逻辑超时后，底层任务仍可能使用资源。直到任务真正退出或确认未运行，才能回收工作侧资源。
+- [ ] **验证退出次序。** 停止新提交 → 解除等待并取消自有工作 → 保持收件端可用并处理在途完成 → 对未执行请求逐一收尾 → 确认无在途回调 → 释放端点与调度器。适配器只停止自有任务，不能擅自关闭共享线程池。
+- [ ] **输出只读统计。** 记录活跃帧、各类等待、队列深度、定时器数、在途请求、拒绝、迟到、重复完成及单步耗时。MCP 展示放在宿主侧。
+
+| 必测输入 | 工作任务状态 | 策略信号 |
+|---|---|---|
+| 脚本正常触发 | 成功 | True |
+| 脚本正常但未触发 | 成功 | False |
+| 脚本抛出异常 | 失败，携带错误快照 | 无有效信号 |
+| 排队时取消或拒绝 | 取消或提交失败，注明原因 | 无有效信号 |
+| 等待超时后工作完成 | 等待者只收到一次超时，工作侧独立收尾 | 不得二次提交业务操作 |
+
+### 6.1 I/O 完成、取消与停机验收
+
+先用假后端在 M3 验证下列规则。实际接入某个后端时，再用该后端重跑对应场景。
+未选用的驱动和平台不影响 M4 的策略试点。
+
+- [ ] **防止回调重入。** 先登记请求再调用库。即使提交返回前就收到回调，也只投递到 Inbox，
+  不直接调用 `Resume` 或等待调度器。重连时递增 `ConnectionEpoch`，回调携带请求发起时保存的值。
+  所属线程按请求 ID 和连接版本匹配操作，再用 `Generation` 与 `WaitSequence` 校验等待者。
+- [ ] **分别结束等待与底层请求。** 取消先按 M2 解除等待。请求自行保活投递端点、流、缓冲区和句柄。
+  只有确认请求不会执行或底层操作已结束后才回收。即使等待令牌失效，也要清理请求，禁止再次唤醒旧帧。
+- [ ] **限制并发并保留完成通知。** 文件、阻塞 HTTP、数据库和重计算分别限制并发，超量工作排队。
+  达到容量上限时暂停新提交或明确拒绝。已接收请求的完成事件必须有投递空间，回调不得持锁等待队列腾空。
+
+| 验收场景 | 通过条件 |
+|---|---|
+| 占满 HTTP 客户端或占用 SQLite 写连接，同时推进可控时钟 | 归还资源之前，另一协程及到期定时器均可运行。停止时所有借用均已归还 |
+| 两次读取交错，发送期间原协程超时 | 两次数据分别匹配预期偏移量。底层最后一次访问前流和缓冲仍有效，完成后释放一次 |
+| 提交内同步失败、重复通知、重连后旧响应迟到 | 回调栈内没有 `Resume`。原等待至多恢复一次，新请求不接收旧响应，迟到载荷已释放 |
+| 取消与正常完成、失败或停机竞争 | 分别覆盖取消成功及取消未赶上完成。等待只有一个结果，底层请求只收尾一次，停机后在途数为零 |
+| 隔离测试库中延迟提交，先触发等待超时，再分别提交或回滚 | 通过 Repository 独立读取并核对最终记录，无重复写入、遗留事务或占用连接 |
+
+## 7. M4　用真实策略验证零改动迁移
+
+**接入位置**　拟新增 `MWQ_StockPack/src/Client/MWQ.Client.StrategyCoroutine.pas`。从 `src/View/FMX.SymbolProvider.pas` 接入，在 `src/Client/MWQ.Client.TaskKinds.pas` 复用现有排队和生命周期控制。保留 `FMX.TradeExpression`、DWScript 解释器和原 `.dws` 文件。
+
+### 7.1 先录制旧路径，再接一条等待路径
+
+- [ ] 固定脚本版本、标的集合、数据快照、周期、时间窗、初始资金、费用、撮合规则、相同时间戳的处理顺序。至少包含一次开平仓、一次正常无信号和两只股票争用同一笔资金的样例。
+- [ ] 优先复用 `DoSimulateStrategy` 中基本面未就绪的响应式等待入口（`9b124df` 中 `RegisterPendingSimulationTask` 位于 17894 行，仅在 `CLIENT_BUILD` 分支生效；另需注意 17862 行组合回测缺数据时直接跳过、17873 行 MCP Action 缺数据时直接退出，因此组合/MCP 回测不能替代该等待适配器验收）。现有 `FPendingSimulationTasks[ASymbol] := LTask`（27597 行）以股票代码为唯一键，同一标的并发不同策略或周期时后请求会覆盖前请求——第一版若保留覆盖语义，必须明确终结被替换的 Future 避免悬挂。先覆盖数据已经到达、正常到达、同标的请求覆盖、TTL 到期、停止后迟到，保留现有数据请求及 TTL，每个请求只允许一条恢复路径。
+  补充试点回归：`Pending_SameSymbolDifferentStrategy_PreservesPolicy`、`Pending_ReplacedRequest_CompletesPreviousFuture`、`Pending_NoResponse_ExpiresByTimer`、`Pending_LateResponse_DoesNotRestartOldRun`。
+- [ ] 恢复时重新验证策略运行键、股票对象、事件时间、回放 Bar 及数据可见范围。保留沙箱与普通账户的所有权隔离。新任务只持有必要标识，原业务已经取得的股票、K 线及回调租约按既有生命周期释放。
+- [ ] 使用原有入口一次性提交完整策略任务。先在隔离沙箱使用同一调度模式跑完整个场景。不得同时运行两套会写入同一账户、订单或持仓的策略路径。
+- [ ] 再评估 `9b124df` 中 18347–18348 行的 `ASleepTime` 播放延迟及 18373–18374 行非组合步骤末尾的 1 秒等待。只有把循环位置、借用对象和清理逻辑拆到安全边界后，才能改为定时恢复。禁止在原函数中简单用返回替换 `Sleep`。
+
+### 7.2 对照、验收与回退
+
+在 `MWQ_StockPack/DXUnitTests/Test.MWQ.Client.StrategyCoroutine.pas` 新增对照用例，并在 `DXUnitTests/Pjt_StockPack_DXTest.dpr` 注册。回归已有 `Script/Test.MWQ.Script.EvaluatorDWScript.pas`、`Test.MWQ.DB.Client.PortfolioBacktest.pas` 和 `Test.MWQ.DB.Client.SandboxIsolation.pas`。现有持久化测试不能代替执行顺序对照。
+
+| 检查层次 | 记录与判定 |
+|---|---|
+| 输入 | 两次分别从相同初始状态启动。比对脚本文件内容、实际装载标的、缺失数据及 Bar 覆盖。缺失数据口径不同则停止比较 |
+| 每个事件 | 以回放时间、事件顺序、股票、策略运行键、周期、规则类型定位。逐项比较 Eval、开平仓、信号时间、交易原因、仓位限制及规则变量。输出第一处差异及前一个事件 |
+| 账户 | 对照成交时间、方向、价格、数量、费用、逐笔共享现金、持仓、总收益和最大回撤。按原撮合及记账精度比较，不能只核对最终收益 |
+| 并发与停止 | 同一股票执行不重叠，事件不丢失、不重复，线程配额不变。停止后无挂起 Future、过期写回或遗留租约 |
+| 覆盖 | 先跑确定性小样本，再用同一批已保存的训练数据进行组合回放。记录可用与缺失标的、Bar 数和实际成交笔数。零交易样本只验证无信号路径 |
+
+**放行条件**　原有脚本零修改，上述对照无差异，停机测试通过。策略执行按原时间顺序提交共享资金变化，不能按工作线程完成顺序决定成交先后。若采用 MCP，可用 `tradehub_strategy_portfolio_backtest` 和 `tradehub_strategy_portfolio_backtest_history` 留存两次独立沙箱运行的结果。
+
+**回退步骤**　试点默认沿用旧路径，在新建会话时选择调度方式。发现任何业务差异、重复执行或资源无法收尾时，停止该会话的新投递，作废等待令牌，核对在途工作和已产生的外部操作。待旧任务退出、资金及持仓核对完成后再启用原入口。禁止重放未确认结果的订单。无法确认时保持暂停并记录请求 ID。
+
+## 8. M5　用基准数据决定优化范围
+
+- [ ] 在 `MWQ_Coroutine/tests/CoroBench.dpr` 分别测纯调度、已有非阻塞回调、阻塞等待和协程等待。用相同任务量、线程配额及事件序列，预热后重复运行并记录中位数和尾部延迟。
+- [ ] 同时测试大量休眠任务、集中到期、突发行情、取消风暴和纯计算脚本。分别统计排队耗时 P50/P95/P99、单次 Eval 耗时、吞吐量、忙碌工作线程、停止耗时、进程私有字节峰值及分配次数。
+- [ ] 分开记录等待帧、业务载荷、行情快照和指标缓存。若分配耗时或碎片确实是瓶颈，再比较定长空闲链表与分块池。优化后重跑 M1 的回收测试和 M4 的交易对照。
+- [ ] 已接入的 I/O 路径分别记录排队时间、底层操作耗时、完成到恢复的延迟、定时器延误及在途字节峰值。只有测出工作线程等待成为瓶颈，再比较 IOCP 或驱动异步接口。
+
+以现有非阻塞路径作为主要对照。只有已测得的变化才写入收益报告。协程调度无法抢占单次长时间运行的 `Eval`，也不保证减少行情缓存或提高指标计算速度。
+
+## 9. M6　按需增加 Pascal 源码转换器
+
+**启动条件**　M4 的试点表明手写状态机在循环、嵌套等待或错误清理中反复出错，且 M1–M3 的运行接口已经稳定。用最小真实案例决定语法范围。宿主转换器不改变 DWScript 内部的暂停能力。
+
+- [ ] 在 `compiler/tests/` 放入手写状态机基准及等价的 `.coro.pas` 输入。优先验证 fcl-passrc 的解析、位置和类型信息是否够用，再决定是否评估 DelphiAST。能引用解析器单元只证明依赖可加载。
+- [ ] 输入与输出分离。标记可采用普通注释 `{ @coroutine }`。输出为标准 `.pas`，排除原始模板参与目标工程编译。按目标平台条件定义解析，避免覆盖手写源文件。
+- [ ] 首批只支持独立等待、简单赋值、条件与普通循环。按用例增补 `case`、`Break`、`Continue`、`Exit`。将跨暂停点仍使用的局部变量提升为带类型的帧字段，为恢复位置和清理路径生成状态。
+- [ ] 对多重 Await 表达式、嵌套过程、`with`、`for..in`、无法判定重载和跨暂停点异常区先给出源文件及行列诊断。放开限制前需覆盖副作用求值顺序、短路与完整布尔求值、临时值生命周期。
+- [ ] 单独验证跨暂停点 `try..finally`。正常返回、循环跳出、取消和异常都要逆序执行已激活的清理块且各执行一次。第一版禁止在 `finally`、`except` 内再次等待。
+- [ ] 生成“输出行号 → 原文件、行列、状态号”映射；因第 10.1 节已证实 FPC 3.2.2 会忽略 `{$LINE}`，除在 Delphi 目标可选输出 `{$LINE}` 外，所有生成代码都应附带原位置注释或独立 SourceMap。对相同输入事件比较生成代码和手写状态机的结果、恢复顺序和析构顺序。负例必须定位到原输入，不能静默改变语义。
+
+## 10. 验证记录与复现入口
+
+### 10.1 复核时已完成的独立探针
+
+以下是设计复核期间的局部实验。临时工程已清理，尚未构建协程库、完成宿主接入或运行 A/B 回测。
+
+| 验证项 | 结果与实施影响 |
+|---|---|
+| 普通函数指针、`of object`、托管字段 | DCC32、DCC64、FPC 3.2.2 Win32 均通过。探针帧分别为 56、80、56 字节，`Char` 分别为 2、2、1 字节。避免冻结二进制布局和默认字符串表示 |
+| 反复复用托管字段 | 三个目标均析构 1,000 次。FPC HeapTrc 报告 0 个未释放块。Delphi 尚需 FastMM 泄漏检查。托管类型可能用到 RTTI，探针大小不能用作每个协程的固定预算 |
+| 直接用 FPC 构建现有线程池单元 | Common 在 `Winapi.Windows`、CPUUsage 在 `System.Classes` 处失败。独立探针另确认 `reference to function` 与 `10_000` 不通过。核心保持独立 |
+| 条件编译与工具链 | 同一 implementation 内第二个 `uses` 在三个目标上均报错。DCC32 条件分支探针定位到 CPUUsage 第 57、76 行，尚未构建 Linux/macOS 原生目标 |
+| 转换器标记和行号 | `{$COROUTINE}` 在 Delphi 报 E1030，FPC 警告后忽略。`{$LINE 401}` 在两种 Delphi 目标生效，FPC 3.2.2 忽略。FPC 已验证可引用 `PParser`、`PasTree`、`PScanner` |
+
+**独立缺陷**　`MWQ_ThreadPool/src/MWQ.ThreadPool.CPUUsage.pas` 45–50 行的 Windows CPU 时间表达式，在两个高位均为 0、两个低位均为 10,000 时，DCC32 和 DCC64 均得到 1 ms，预期为 2 ms。应分别拼出两项 64 位时间再相加、换算单位。线程池构造默认关闭该 CPU 控制选项。另立回归用例处理，修复前避免用此读数作为基准结论。
+
+**I/O 独立验证记录（2026-12-26）。** 三个目标指 DCC32、DCC64 和 FPC 3.2.2 Win32。
+以下结果用于设计回归用例，不能替代第 6.1 节的调度器验收，也不作为性能承诺。
+
+| 范围 | 已观察到的结果 |
+|---|---|
+| 文件和流，三个目标 | `TFileStream`、`TBufferedFileStream`、`TMemoryStream`、`TBytesStream` 均复现交错修改 `Position` 后读取位置改变。恢复原偏移后数据正确 |
+| Windows IOCP，三个目标 | 每个目标按独立偏移读取 8 块，每块 4 KiB，共 24 次通过。另用命名管道取消在途读取，共 48 次收到 `ERROR_OPERATION_ABORTED`。未覆盖取消时实际已成功的情况 |
+| 本机 HTTP | 两个 Delphi 目标的 `THTTPClient.Get`、Indy 及 FPC 的 `TFPHTTPClient.Get` 均等待延迟响应。两个 Delphi 目标的 `BeginGet` 提前返回，本次回调均在其他线程执行 |
+| CrossSocket | 前次 Delphi Win32/Win64 本机 WebSocket 测试共完成 768 次往返，另观察到同步失败回调。该版本在 FPC 3.2.2 下未通过编译，适配器与共同内核分开验收 |
+| SQLite WAL | Delphi FireDAC 和 FPC SQLDB 在独立测试库用两个连接交错执行。未提交数据对另一连接不可见，第二写者遇锁，提交、回滚和释放后再写符合预期。未做多线程压力测试 |
+| FireDAC 异步 | 两个 Delphi 控制台目标用 `amAsync` 和 `fmAll`，`Open` 提前返回。主线程暂停同步处理时未收到 `AfterOpen`，恢复 `CheckSynchronize` 后在主线程收到通知。其他宿主需另验 |
+
+**二次复评核实与修订记录（2026-12-26）。** 对照源码逐项复核 Codex 二次复评，全部 3 项高优先级（P1）及 5 项设计补充（P2）均确认成立并已写入对应章节：
+- 已源码核实：`MWQ.ThreadPool.Common.pas` 中 `_CancelByOwner`（2123–2156）仅遍历 `FQueues` 未覆盖 `FQuotaQueues`；`_Stop(False)`（2198–2254）不等待也不清队却置 `FStopped := True`；清队时在 `FQueueLocks[P]` / `FQuotaCS` 锁内释放任务接口。
+- 已源码核实：`FMX.SymbolProvider.pas` 中 `FPendingSimulationTasks[ASymbol] := LTask`（27597）按股票代码覆盖；17862（组合回测跳过）、17873（MCP Action 退出）、17893（`{$IFDEF CLIENT_BUILD}`）条件均成立。
+- 已存在候选组件：`MWQ_MiscPack/src/Pool/MWQ.Pool.VyukovMPSCQueue.pas` 已存在，留待 M5 压测确认为瓶颈后再评估引入与跨编译器适配。
+- 已修订：`Poll` 有限批次与返回契约、`Wakeup` 禁内联与宿主适配器拆分（不依赖 `TThread.Queue` / `ForceQueue` 必然异步）、Inbox 分阶段锁/预留策略、`TCoroContext` 生命周期、`IsCurrentWait` 零代数防御与示例、`TCoroFutureStatus`/`TCoroWaitResult` 枚举拆分、M4 同标的覆盖回归。
+
+**部署前复核。** 扩大 SQLite 并发前，通过 Repository 核对宿主实际加载的 SQLite 版本、
+WAL 模式及写入与 checkpoint 的并发路径。探针中的 3.42.0 和 3.8.10.2 仅代表测试环境。
+对照 [SQLite WAL 文档第 11 节](https://www.sqlite.org/wal.html#the_wal_reset_bug) 核查 WAL-reset 修复。
+选用异步后端时，按 [Windows 取消完成规则](https://learn.microsoft.com/en-us/windows/win32/api/ioapiset/nf-ioapiset-cancelioex)
+及 [Embarcadero 的 FireDAC 异步示例](https://github.com/Embarcadero/RADStudio12Demos/blob/main/Object%20Pascal/Database/FireDAC/Samples/Phys%20Layer/IFDPhysCommand/Async/readme.md) 检查实际驱动行为。
+
+### 10.2 M1 建立测试入口后的编译命令
+
+在已加载 RAD Studio 命令行环境、当前目录为 `MWQ_Coroutine` 根目录的 PowerShell 中运行。以下命令针对拟建的共同测试入口，EXE 和编译单元输出到本次新建的临时子目录。
+
+```powershell
+$work = New-Item -ItemType Directory -Path (Join-Path 'X:\temp' ('coro-' + [guid]::NewGuid().ToString('N')))
+foreach ($target in 'dcc32', 'dcc64', 'fpc') {
+    $out = (New-Item -ItemType Directory -Path (Join-Path $work.FullName $target)).FullName
+    if ($target -eq 'fpc') {
+        & 'E:\FPC\3.2.2\bin\i386-win32\fpc.exe' -B -Mdelphi -gh -Fusrc -Futests\common "-FU$out" "-FE$out" tests\CoroTests.dpr
+    } else {
+        & $target -B -NSSystem '-Usrc;tests\common' "-N0$out" "-E$out" tests\CoroTests.dpr
+    }
+    if ($LASTEXITCODE -ne 0) { throw "$target 编译失败" }
+    & (Join-Path $out 'CoroTests.exe')
+    if ($LASTEXITCODE -ne 0) { throw "$target 用例失败" }
+}
+```
+
+预期三次编译和执行的退出码均为 0，实际运行用例数大于零，FPC HeapTrc 无遗留块。Delphi 另跑启用 FastMM 检测的配置。核对输出路径并保存结论后，按项目约定用 `I:\cleanup_sub.ps1` 清理本次创建的 `$work.FullName`，用 `Test-Path` 确认目录已移除。
+
+### 10.3 每次验收保留的证据
+
+- [ ] 记录各仓库提交号、编译器版本、目标平台、测试开关和失败用例。分别报告编译、运行、内存检查与宿主集成结果。
+- [ ] M4 构建 `MWQ_StockPack/DXUnitTests/Pjt_StockPack_DXTest.dproj` 和 `TradeHub/client/TradeHub.dproj`，使用隔离输出，确认新增测试确实被发现并运行。记录两次沙箱回放的标识、数据覆盖和首处差异。
+- [ ] 获授权提交时，每个里程碑按功能拆分，只提交对应逻辑，提交前核对文件编码与暂存差异，遵循项目中英文 Conventional Commits 约定。未完成的阶段保留未勾选状态。
