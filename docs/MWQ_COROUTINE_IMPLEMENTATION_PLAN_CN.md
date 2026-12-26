@@ -449,7 +449,7 @@ FPC HeapTrc（`-gh`）实测 `2497 分配 / 2497 释放 / 0 未释放块`。短�
 
 **启动条件**　M4 的试点表明手写状态机在循环、嵌套等待或错误清理中反复出错，且 M1–M3 的运行接口已经稳定。用最小真实案例决定语法范围。宿主转换器不改变 DWScript 内部的暂停能力。
 
-- [ ] 在 `compiler/tests/` 放入手写状态机基准及等价的 `.coro.pas` 输入。优先验证 fcl-passrc 的解析、位置和类型信息是否够用，再决定是否评估 DelphiAST。能引用解析器单元只证明依赖可加载。
+- [x] 在 `compiler/tests/` 放入手写状态机基准及等价的 `.coro.pas` 输入。优先验证 fcl-passrc 的解析、位置和类型信息是否够用，再决定是否评估 DelphiAST。能引用解析器单元只证明依赖可加载。 *(已于 2026-12-27 验证：`compiler/tests/sample_loop_finally.coro.pas`、`compiler/tests/Ref.Coro.Sample.pas` 与 `compiler/tests/Test.Coro.Reference.dpr` 在 DCC32 37.0、DCC64 37.0 和 FPC 3.2.2 Win32 `-gh` 上均通过 `NormalCase` 与 `CancelCase`，HeapTrc `281 分配 / 281 释放 / 0 泄漏`。`compiler/tests/ProbePassrc.lpr` 证实 `fcl-passrc` 3.2.2 可通过 `TPascalScanner.OnComment` 捕获 `{ @coroutine }` 的精确行列，通过 `AddDefine` 切换 `{$IFDEF FPC}` 分支（第 41 行 vs 第 39 行），并生成带 `SourceLinenumber` 的 `TPasImpl*` AST（`Assign`、`Simple`、`IfElse`、`WhileDo`、`Try`、`TryFinally`），HeapTrc `0` 泄漏。限制：`TPasElement` 不含列号（列诊断需通过 scanner 钩子补记），且 `fcl-passrc` 仅由 FPC/Lazarus 编译生成转换器，但生成的 `.pas` 输出可同时在 DCC32、DCC64 与 FPC 下编译。)*
 - [ ] 输入与输出分离。标记可采用普通注释 `{ @coroutine }`。输出为标准 `.pas`，排除原始模板参与目标工程编译。按目标平台条件定义解析，避免覆盖手写源文件。
 - [ ] 首批只支持独立等待、简单赋值、条件与普通循环。按用例增补 `case`、`Break`、`Continue`、`Exit`。将跨暂停点仍使用的局部变量提升为带类型的帧字段，为恢复位置和清理路径生成状态。
 - [ ] 对多重 Await 表达式、嵌套过程、`with`、`for..in`、无法判定重载和跨暂停点异常区先给出源文件及行列诊断。放开限制前需覆盖副作用求值顺序、短路与完整布尔求值、临时值生命周期。
