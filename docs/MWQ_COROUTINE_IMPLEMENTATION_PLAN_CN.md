@@ -350,6 +350,17 @@ end;
 
 FPC HeapTrc（`-gh`）实测 `2497 分配 / 2497 释放 / 0 未释放块`。短锁 `TCoroInbox` 当前已达到约 1.9M–2.2M 跨线程唤醒/秒，暂无需过早引入无锁队列复杂度。
 
+**三套图形界面压测对比 Demo（`v1.2.0-gui-stress-demos`，2026-12-26）：**
+全部共用 `demo/common/`（10 场景：文件 I/O、内存流、JSON、SVG、ZLib、AES-256-CBC BCrypt、SQLite WAL、HTTP GET/POST、RFC 6455 WebSocket 回环、生产者-消费者）及经 `msgfmt -c` 校验的 `demo/locale/{en,zh_CN}/LC_MESSAGES/default.{po,mo}` 词库。
+- Delphi VCL（`demo/vcl/CoroStressVcl.dpr`）：DCC32 `10/10`、DCC64 `10/10`，零警告。
+- Delphi FMX（`demo/fmx/CoroStressFmx.dpr`）：DCC32 `10/10`、DCC64 `10/10`，零警告。
+- Lazarus 4.8 LCL（`demo/lazarus/CoroStressLaz.lpi`，FPC 3.2.2 x86_64-win64）：`10/10`，零警告。
+- 实测发现并已在 `demo/common/Demo.Coro.BenchEngine.pas` 修复的死锁与兼容问题：
+  1. FireDAC 后台工作线程在 GUI 进程中须设置 `ResourceOptions.SilentMode := True`（未设置时 VCL 在 SQLite 场景挂起）。
+  2. FireDAC 工作线程连接须省略重复 `JournalMode=WAL`，并串行化连接打开与写事务以避免 `database is locked`。
+  3. FPC 3.2.2 `sqlite3conn` 在 4 线程并发执行 `Open` + `PRAGMA busy_timeout` 时会死锁，串行化连接访问后恢复正常。
+  4. 显式引用 `SyncObjs.TCriticalSection`，避免 FPC 下被 `Windows.TCriticalSection` 记录遮蔽。
+
 ## 9. M6　按需增加 Pascal 源码转换器
 
 **启动条件**　M4 的试点表明手写状态机在循环、嵌套等待或错误清理中反复出错，且 M1–M3 的运行接口已经稳定。用最小真实案例决定语法范围。宿主转换器不改变 DWScript 内部的暂停能力。

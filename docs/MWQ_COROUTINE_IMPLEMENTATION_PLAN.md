@@ -350,6 +350,17 @@ Use the existing nonblocking path as the primary baseline. Report only measured 
 
 FPC HeapTrc (`-gh`) verified `2497 allocated / 2497 freed / 0 unfreed blocks`. Short-lock `TCoroInbox` already sustains ~1.9M–2.2M cross-thread wakes/s, so lock-free replacement is not needed yet.
 
+**Three-framework GUI stress & comparison demos (`v1.2.0-gui-stress-demos`, 2026-12-26):**
+All 3 frameworks share `demo/common/` (10 scenarios: File I/O, Stream, JSON, SVG, ZLib, AES-256-CBC BCrypt, SQLite WAL, HTTP GET/POST, RFC 6455 WebSocket echo, Producer-Consumer) and validated `demo/locale/{en,zh_CN}/LC_MESSAGES/default.{po,mo}` catalogs.
+- Delphi VCL (`demo/vcl/CoroStressVcl.dpr`): DCC32 `10/10`, DCC64 `10/10`, warning-free.
+- Delphi FMX (`demo/fmx/CoroStressFmx.dpr`): DCC32 `10/10`, DCC64 `10/10`, warning-free.
+- Lazarus 4.8 LCL (`demo/lazarus/CoroStressLaz.lpi`, FPC 3.2.2 x86_64-win64): `10/10`, warning-free.
+- Key deadlock/compatibility findings fixed in `demo/common/Demo.Coro.BenchEngine.pas`:
+  1. FireDAC GUI worker threads require `ResourceOptions.SilentMode := True` (without it, VCL hung on scenario 6).
+  2. FireDAC worker connections must omit `JournalMode=WAL` after initial DB creation and serialize connection open/writes on SQLite to avoid `database is locked`.
+  3. FPC 3.2.2 `sqlite3conn` deadlocks when 4 threads concurrently call `Open` + `PRAGMA busy_timeout` on one WAL DB; serializing connection access resolves it.
+  4. Use `SyncObjs.TCriticalSection` explicitly so FPC `Windows.TCriticalSection` record does not shadow the class.
+
 ## 9. M6 — Add a Pascal source translator if needed
 
 **Entry criteria** Start when the M4 pilot shows repeated mistakes in handwritten state machines involving loops, nested waits, or error cleanup, and the M1–M3 runtime interfaces are stable. Use the smallest real example to define the syntax subset. Translating host code does not change where DWScript can suspend internally.

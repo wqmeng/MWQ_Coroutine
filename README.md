@@ -16,8 +16,13 @@ MWQ_Coroutine is a general-purpose stackless coroutine library for Delphi and Fr
 - **`v1.1.0-io-acceptance`:** Isolated async and common-library integration acceptance tests verified inside `MWQ_Coroutine` without modifying external repositories:
   - `CoroIoTests.dpr`: File streams, Windows IOCP & named-pipe `CancelIoEx`, localhost HTTP (`THTTPClient` sync/`BeginGet` & `TFPHTTPClient`), and SQLite WAL (FireDAC & FPC SQLDB) — DCC32 `8/8`, DCC64 `8/8`, FPC 3.2.2 Win32 `7/7` (0 unfreed blocks on HeapTrc).
   - `CoroDelphiTests.dpr`: Read-only `MWQ.ThreadPool` adapter (`adapters/MWQ.Coroutine.ThreadPool.pas`, including additive opt-in `SubmitOrdered` per-key FIFO queue) and `CrossSocket` loopback echo — DCC32 `8/8`, DCC64 `8/8`.
+- **`v1.1.1-runtime-ordered`:** Added opt-in `SubmitOrdered` per-key FIFO queue in `adapters/MWQ.Coroutine.ThreadPool.pas` without modifying `MWQ_ThreadPool`.
+- **`v1.2.0-gui-stress-demos`:** Added 3 GUI stress & Traditional-vs-Coroutine comparison demos sharing one 10-scenario engine (`demo/common/`) and GnuGetText `en`/`zh_CN` catalogs (`demo/locale/`):
+  - **Delphi VCL** (`demo/vcl/CoroStressVcl.dpr`, `Vcl.Skia` SVG, `WM_CORO_WAKE` PostMessage): DCC32 `10/10`, DCC64 `10/10`.
+  - **Delphi FMX** (`demo/fmx/CoroStressFmx.dpr`, `FMX.Skia` SVG, timer+atomic wake): DCC32 `10/10`, DCC64 `10/10`.
+  - **Lazarus 4.8 LCL** (`demo/lazarus/CoroStressLaz.lpi`, vector SVG preview, `QueueAsyncCall` wake): FPC 3.2.2 x86_64-win64 `10/10`.
 - **Deferred:** M4 TradeHub host pilot is deferred to keep TradeHub, `MWQ_StockPack`, and `MWQ_ThreadPool` untouched and stable.
-- **Status:** Paused at `v1.1.0-io-acceptance` awaiting go-ahead for Phase 2 (M6 Pascal source translator).
+- **Status:** Paused at `v1.2.0-gui-stress-demos` awaiting go-ahead for Phase 2 (M6 Pascal source translator).
 
 ## Development plan and progress
 

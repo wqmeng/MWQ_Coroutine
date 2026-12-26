@@ -16,8 +16,13 @@ MWQ_Coroutine 是面向 Delphi 和 Free Pascal（含 Lazarus）的通用无栈�
 - **`v1.1.0-io-acceptance`：** 在 `MWQ_Coroutine` 仓库内完成隔离的异步场景与常用开发库对接验收测试（未修改任何外部仓库）：
   - `CoroIoTests.dpr`：文件流、Windows IOCP 与命名管道 `CancelIoEx`、本机 HTTP（Delphi `THTTPClient` 同步/`BeginGet` 与 FPC `TFPHTTPClient`）、SQLite WAL（FireDAC 与 FPC SQLDB）—— DCC32 `8/8`、DCC64 `8/8`、FPC 3.2.2 Win32 `7/7`（HeapTrc 0 泄漏块）。
   - `CoroDelphiTests.dpr`：只读 `MWQ.ThreadPool` 适配器（`adapters/MWQ.Coroutine.ThreadPool.pas`，含增量可选的 `SubmitOrdered` 按 Key 严格 FIFO 队列）与 `CrossSocket` 本机回环回显 —— DCC32 `8/8`、DCC64 `8/8`。
+- **`v1.1.1-runtime-ordered`：** 在 `adapters/MWQ.Coroutine.ThreadPool.pas` 中增量新增可选 `SubmitOrdered` 按 Key 严格 FIFO 队列（不改 `MWQ_ThreadPool`）。
+- **`v1.2.0-gui-stress-demos`：** 新增 3 套共用同一 10 场景压测引擎（`demo/common/`）与 GnuGetText `en`/`zh_CN` 词库（`demo/locale/`）的图形界面压测对比 Demo：
+  - **Delphi VCL**（`demo/vcl/CoroStressVcl.dpr`、`Vcl.Skia` SVG、`WM_CORO_WAKE` 唤醒）：DCC32 `10/10`、DCC64 `10/10`。
+  - **Delphi FMX**（`demo/fmx/CoroStressFmx.dpr`、`FMX.Skia` SVG、定时器+原子唤醒）：DCC32 `10/10`、DCC64 `10/10`。
+  - **Lazarus 4.8 LCL**（`demo/lazarus/CoroStressLaz.lpi`、矢量 SVG 预览、`QueueAsyncCall` 唤醒）：FPC 3.2.2 x86_64-win64 `10/10`。
 - **暂缓：** M4 TradeHub 宿主试点暂缓，保持 TradeHub、`MWQ_StockPack` 与 `MWQ_ThreadPool` 原状稳定运行。
-- **状态：** 已在 `v1.1.0-io-acceptance` 重大里程碑暂停，待确认后进入第二阶段（M6 Pascal 源码转换器）。
+- **状态：** 已在 `v1.2.0-gui-stress-demos` 暂停，待确认后进入第二阶段（M6 Pascal 源码转换器）。
 
 ## 开发计划与进度
 
