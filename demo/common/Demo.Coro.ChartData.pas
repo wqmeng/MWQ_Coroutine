@@ -67,7 +67,7 @@ begin
   if LLabelW > AWidth * 0.42 then
     LLabelW := AWidth * 0.42;
   LPlotLeft := LLabelW + 10.0;
-  LPlotW := AWidth - LPlotLeft - 95.0;
+  LPlotW := AWidth - LPlotLeft - 145.0;
   if LPlotW < 40.0 then
     LPlotW := 40.0;
 

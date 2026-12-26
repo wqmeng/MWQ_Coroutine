@@ -50,9 +50,11 @@ type
     FAutoRun: Boolean;
     FAutoOutFile: string;
     FTickCount: Integer;
-    FLastTickMs: UInt64;
-    FMaxStallMs: Double;
+    FTradMaxStallMs: Double;
+    FCoroMaxStallMs: Double;
     FRunning: Boolean;
+    procedure UpdateMaxStalls(const APair: TDemoScenarioPair);
+    procedure UpdateHeartbeatLabel;
     procedure BuildUi;
     procedure ApplyTranslations;
     procedure PopulateList;
@@ -148,11 +150,15 @@ begin
   LDll := ParseArgValue('--sqlite=');
   if LDll = '' then
   begin
-    {$IFDEF WIN64}
-    LDll := 'D:\Program Files (x86)\Embarcadero\Studio\37.0\bin64\sqlite3.dll';
-    {$ELSE}
-    LDll := 'D:\Program Files (x86)\Embarcadero\Studio\37.0\bin\sqlite3.dll';
-    {$ENDIF}
+    LDll := IncludeTrailingPathDelimiter(ExtractFilePath(ParamStr(0))) + 'sqlite3.dll';
+    if not FileExists(LDll) then
+    begin
+      {$IFDEF WIN64}
+      LDll := 'D:\Program Files (x86)\Embarcadero\Studio\37.0\bin64\sqlite3.dll';
+      {$ELSE}
+      LDll := 'D:\Program Files (x86)\Embarcadero\Studio\37.0\bin\sqlite3.dll';
+      {$ENDIF}
+    end;
   end;
   FAutoRun := HasFlag('--run-all-and-exit');
   FAutoOutFile := ParseArgValue('--out=');
@@ -181,7 +187,6 @@ begin
   PopulateList;
   FSvgView.Svg.Source := GenerateBenchmarkSvg(12);
 
-  FLastTickMs := GetTickCount64;
   FHeartbeatTimer := TTimer.Create(Self);
   FHeartbeatTimer.Interval := 16;
   FHeartbeatTimer.OnTimer := HandleHeartbeat;
@@ -200,6 +205,7 @@ destructor TfrmCoroStressVcl.Destroy;
 begin
   if FHeartbeatTimer <> nil then
     FHeartbeatTimer.Enabled := False;
+  ShutdownDemoWorkers;
   if FServer <> nil then
   begin
     FServer.StopServer;
@@ -253,11 +259,11 @@ begin
 
   FlblStatus := TLabel.Create(Self);
   FlblStatus.Parent := FpnlTop;
-  FlblStatus.SetBounds(540, 16, 260, 20);
+  FlblStatus.SetBounds(540, 16, 200, 20);
 
   FlblHeartbeat := TLabel.Create(Self);
   FlblHeartbeat.Parent := FpnlTop;
-  FlblHeartbeat.SetBounds(810, 16, 290, 20);
+  FlblHeartbeat.SetBounds(748, 16, 362, 20);
 
   FList := TListView.Create(Self);
   FList.Parent := Self;
@@ -285,7 +291,7 @@ begin
   FpnlSvg := TPanel.Create(Self);
   FpnlSvg.Parent := FpnlBottom;
   FpnlSvg.Align := alRight;
-  FpnlSvg.Width := 380;
+  FpnlSvg.Width := 340;
   FpnlSvg.BevelOuter := bvLowered;
 
   FlblSvgTitle := TLabel.Create(Self);
@@ -320,7 +326,23 @@ begin
   FList.Columns[5].Caption := _('UI Stall Coro (ms)');
   FList.Columns[6].Caption := _('Status');
   PopulateList;
+  UpdateHeartbeatLabel;
   FChartBox.Invalidate;
+end;
+
+procedure TfrmCoroStressVcl.UpdateMaxStalls(const APair: TDemoScenarioPair);
+begin
+  if APair.Traditional.MaxUiStallMs > FTradMaxStallMs then
+    FTradMaxStallMs := APair.Traditional.MaxUiStallMs;
+  if APair.Coroutine.MaxUiStallMs > FCoroMaxStallMs then
+    FCoroMaxStallMs := APair.Coroutine.MaxUiStallMs;
+  UpdateHeartbeatLabel;
+end;
+
+procedure TfrmCoroStressVcl.UpdateHeartbeatLabel;
+begin
+  FlblHeartbeat.Caption := Format(_('Ticks: %d | Max Stall Trad: %.1f ms | Coro: %.1f ms'),
+    [FTickCount, FTradMaxStallMs, FCoroMaxStallMs]);
 end;
 
 procedure TfrmCoroStressVcl.PopulateList;
@@ -373,6 +395,7 @@ begin
   Application.ProcessMessages;
   try
     FPairs[AIndex] := RunDemoPair(FPairs[AIndex].Scenario, FConfig, VclUiPump, Self);
+    UpdateMaxStalls(FPairs[AIndex]);
     if (FPairs[AIndex].Scenario = dsSvg) and (FPairs[AIndex].Coroutine.SvgPreviewXml <> '') then
       FSvgView.Svg.Source := FPairs[AIndex].Coroutine.SvgPreviewXml;
     PopulateList;
@@ -403,6 +426,7 @@ begin
     for I := 0 to Length(FPairs) - 1 do
     begin
       FPairs[I] := RunDemoPair(FPairs[I].Scenario, FConfig, VclUiPump, Self);
+      UpdateMaxStalls(FPairs[I]);
       if not FPairs[I].HasBoth then
         Inc(LFailed);
       if (FPairs[I].Scenario = dsSvg) and (FPairs[I].Coroutine.SvgPreviewXml <> '') then
@@ -463,25 +487,16 @@ begin
 end;
 
 procedure TfrmCoroStressVcl.HandleHeartbeat(Sender: TObject);
-var
-  LNow: UInt64;
-  LDt: Double;
 begin
   Inc(FTickCount);
-  LNow := GetTickCount64;
-  LDt := LNow - FLastTickMs;
-  FLastTickMs := LNow;
-  if LDt > FMaxStallMs then
-    FMaxStallMs := LDt;
-  FlblHeartbeat.Caption := Format(_('UI Heartbeat: %d ticks | Max Stall: %.1f ms'),
-    [FTickCount, FMaxStallMs]);
+  UpdateHeartbeatLabel;
 end;
 
 procedure TfrmCoroStressVcl.HandleChartPaint(Sender: TObject);
 var
   LC: TCanvas;
   LRows: TDemoChartRowArray;
-  LMaxMs: Double;
+  LMaxMs, LBarRight: Double;
   I: Integer;
 begin
   LC := FChartBox.Canvas;
@@ -527,8 +542,11 @@ begin
 
     if LRows[I].Valid then
     begin
+      LBarRight := LRows[I].TraditionalBar.Left + LRows[I].TraditionalBar.Width;
+      if (LRows[I].CoroutineBar.Left + LRows[I].CoroutineBar.Width) > LBarRight then
+        LBarRight := LRows[I].CoroutineBar.Left + LRows[I].CoroutineBar.Width;
       LC.Brush.Color := clWhite;
-      LC.TextOut(Round(LRows[I].TraditionalBar.Left + LRows[I].TraditionalBar.Width + 4),
+      LC.TextOut(Round(LBarRight + 6),
         Round(LRows[I].TraditionalBar.Top - 1),
         Format('%.1f / %.1f (%.2fx)', [LRows[I].TraditionalMs, LRows[I].CoroutineMs, LRows[I].Speedup]));
     end;

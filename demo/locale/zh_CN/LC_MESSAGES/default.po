@@ -94,8 +94,8 @@ msgstr "WebSocket（回环回显）"
 msgid "Producer-Consumer (Multi-Task)"
 msgstr "生产者-消费者（多任务）"
 
-msgid "UI Heartbeat: %d ticks | Max Stall: %.1f ms"
-msgstr "界面心跳：%d 次 | 最大卡顿：%.1f ms"
+msgid "Ticks: %d | Max Stall Trad: %.1f ms | Coro: %.1f ms"
+msgstr "心跳：%d | 最大卡顿 传统：%.1f ms | 协程：%.1f ms"
 
 msgid "Completed %d scenarios. Failed: %d."
 msgstr "已完成 %d 个场景，失败：%d。"

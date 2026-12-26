@@ -21,8 +21,9 @@ MWQ_Coroutine is a general-purpose stackless coroutine library for Delphi and Fr
   - **Delphi VCL** (`demo/vcl/CoroStressVcl.dpr`, `Vcl.Skia` SVG, `WM_CORO_WAKE` PostMessage): DCC32 `10/10`, DCC64 `10/10`.
   - **Delphi FMX** (`demo/fmx/CoroStressFmx.dpr`, `FMX.Skia` SVG, timer+atomic wake): DCC32 `10/10`, DCC64 `10/10`.
   - **Lazarus 4.8 LCL** (`demo/lazarus/CoroStressLaz.lpi`, vector SVG preview, `QueueAsyncCall` wake): FPC 3.2.2 x86_64-win64 `10/10`.
+- **GUI demo pool & chart fix (`v1.2.1-gui-stress-demos`):** Replaced per-scenario `TThread` creation and `Sleep(1)` polling with a persistent 4-worker ring-buffer pool and `TEvent` wakeup, tuned CPU workloads, caught `InitDemoSqliteDb` errors cleanly, and fixed chart label overlap, FMX `Canvas.Clear` wiping `FpnlSvg`, and separated Trad vs Coro max UI stall display. All 5 targets passed `10/10` (`Failed=0`).
 - **Deferred:** M4 TradeHub host pilot is deferred to keep TradeHub, `MWQ_StockPack`, and `MWQ_ThreadPool` untouched and stable.
-- **Status:** Paused at `v1.2.0-gui-stress-demos` awaiting go-ahead for Phase 2 (M6 Pascal source translator).
+- **Status:** Paused at `v1.2.1-gui-stress-demos` awaiting go-ahead for Phase 2 (M6 Pascal source translator).
 
 ## Development plan and progress
 

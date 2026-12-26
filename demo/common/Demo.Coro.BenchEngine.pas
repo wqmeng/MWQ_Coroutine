@@ -26,6 +26,9 @@ function RunDemoPair(AScenario: TDemoScenarioId; const AConfig: TDemoRunConfig;
 function MakeDefaultDemoConfig(const ATempDir, ASqliteDllPath: string;
   AServerPort: Word): TDemoRunConfig;
 
+/// <summary>Stops and frees the persistent reusable benchmark worker pool.</summary>
+procedure ShutdownDemoWorkers;
+
 implementation
 
 uses
@@ -72,6 +75,13 @@ uses
   Demo.Coro.HttpServer;
 
 type
+  PWorkBatch = ^TWorkBatch;
+  TWorkBatch = record
+    Endpoint: TCoroPostEndpoint;
+    DoneEvent: SyncObjs.TEvent;
+    Remaining: Integer;
+  end;
+
   PWorkUnit = ^TWorkUnit;
   TWorkUnit = record
     Scenario: TDemoScenarioId;
@@ -85,22 +95,18 @@ type
     SumOut: Int64;
     Token: TCoroWaitToken;
     Future: TCoroFuture;
+    Batch: PWorkBatch;
   end;
 
   TWorkUnitPtrArray = array of PWorkUnit;
 
-  TCoroWorker = class(TThread)
-  private
-    FUnits: TWorkUnitPtrArray;
-    FStartIdx: Integer;
-    FCount: Integer;
-    FEndpoint: TCoroPostEndpoint;
+  TCoroPoolWorker = class(TThread)
   protected
     procedure Execute; override;
   public
-    constructor Create(const AUnits: TWorkUnitPtrArray; AStartIdx, ACount: Integer;
-      AEndpoint: TCoroPostEndpoint);
+    constructor Create;
   end;
+  TCoroPoolWorkerArray = array of TCoroPoolWorker;
 
   TDemoFrame = record
     Scheduler: TCoroScheduler;
@@ -113,6 +119,41 @@ type
 var
   GQpcFreq: Int64;
   GSqliteWriteLock: SyncObjs.TCriticalSection;
+  GPoolLock: SyncObjs.TCriticalSection;
+  GPoolWakeWorkers: SyncObjs.TEvent;
+  GPoolQueue: TWorkUnitPtrArray;
+  GPoolHead: Integer;
+  GPoolTail: Integer;
+  GPoolCount: Integer;
+  GPoolStop: Integer;
+  GPoolWorkers: TCoroPoolWorkerArray;
+
+function AtomicDecInt(var AValue: Integer): Integer;
+begin
+  {$IFDEF FPC}
+  Result := InterlockedDecrement(AValue);
+  {$ELSE}
+  Result := TInterlocked.Decrement(AValue);
+  {$ENDIF}
+end;
+
+function AtomicLoadInt(var AValue: Integer): Integer;
+begin
+  {$IFDEF FPC}
+  Result := InterlockedExchangeAdd(AValue, 0);
+  {$ELSE}
+  Result := TInterlocked.CompareExchange(AValue, 0, 0);
+  {$ENDIF}
+end;
+
+function AtomicStoreInt(var AValue: Integer; ANewValue: Integer): Integer;
+begin
+  {$IFDEF FPC}
+  Result := InterlockedExchange(AValue, ANewValue);
+  {$ELSE}
+  Result := TInterlocked.Exchange(AValue, ANewValue);
+  {$ENDIF}
+end;
 
 function NowMsDouble: Double;
 {$IFDEF MSWINDOWS}
@@ -148,14 +189,14 @@ begin
     AScale := 1;
   case AScenario of
     dsFileIo: Result := 16 * AScale;
-    dsStream: Result := 48 * AScale;
-    dsJson: Result := 240 * AScale;
+    dsStream: Result := 64 * AScale;
+    dsJson: Result := 128 * AScale;
     dsSvg: Result := 80 * AScale;
-    dsZlib: Result := 48 * AScale;
-    dsCrypto: Result := 48 * AScale;
+    dsZlib: Result := 64 * AScale;
+    dsCrypto: Result := 64 * AScale;
     dsSqlite: Result := 12 * AScale;
     dsHttpGetPost: Result := 16 * AScale;
-    dsWebSocket: Result := 16 * AScale;
+    dsWebSocket: Result := 24 * AScale;
     dsProducerConsumer: Result := 64 * AScale;
   else
     Result := 16 * AScale;
@@ -219,10 +260,11 @@ end;
 procedure ExecuteStreamUnit(AUnit: PWorkUnit);
 const
   CHUNK_LEN = 131072;
+  LOOP_COUNT = 40;
 var
   LSrc, LDst: TMemoryStream;
   LBuf: array of Byte;
-  I: Integer;
+  I, J: Integer;
   LCheck: Byte;
 begin
   SetLength(LBuf, CHUNK_LEN);
@@ -232,8 +274,13 @@ begin
   LDst := TMemoryStream.Create;
   try
     LSrc.WriteBuffer(LBuf[0], CHUNK_LEN);
-    LSrc.Position := 0;
-    LDst.CopyFrom(LSrc, CHUNK_LEN);
+    LDst.Size := CHUNK_LEN;
+    for J := 1 to LOOP_COUNT do
+    begin
+      LSrc.Position := 0;
+      LDst.Position := 0;
+      LDst.CopyFrom(LSrc, CHUNK_LEN);
+    end;
     LDst.Position := CHUNK_LEN - 1;
     LCheck := 0;
     LDst.ReadBuffer(LCheck, 1);
@@ -246,50 +293,60 @@ begin
 end;
 
 procedure ExecuteJsonUnit(AUnit: PWorkUnit);
+const
+  LOOP_COUNT = 48;
 {$IFDEF FPC}
 var
   LObj, LParsed: TJSONObject;
   LText: string;
+  J: Integer;
 begin
-  LObj := TJSONObject.Create;
-  try
-    LObj.Add('id', AUnit^.Index);
-    LObj.Add('symbol', 'AAPL');
-    LObj.Add('price', 192.45 + AUnit^.Index * 0.01);
-    LObj.Add('ok', True);
-    LText := LObj.AsJSON;
-  finally
-    LObj.Free;
-  end;
-  LParsed := TJSONObject(GetJSON(LText));
-  try
-    if LParsed.Get('id', -1) <> AUnit^.Index then
-      raise Exception.Create('JSON id mismatch');
-  finally
-    LParsed.Free;
+  for J := 1 to LOOP_COUNT do
+  begin
+    LObj := TJSONObject.Create;
+    try
+      LObj.Add('id', AUnit^.Index + J);
+      LObj.Add('symbol', 'AAPL');
+      LObj.Add('price', 192.45 + AUnit^.Index * 0.01);
+      LObj.Add('ok', True);
+      LText := LObj.AsJSON;
+    finally
+      LObj.Free;
+    end;
+    LParsed := TJSONObject(GetJSON(LText));
+    try
+      if LParsed.Get('id', -1) <> AUnit^.Index + J then
+        raise Exception.Create('JSON id mismatch');
+    finally
+      LParsed.Free;
+    end;
   end;
 end;
 {$ELSE}
 var
   LObj, LParsed: TJSONObject;
   LText: string;
+  J: Integer;
 begin
-  LObj := TJSONObject.Create;
-  try
-    LObj.AddPair('id', TJSONNumber.Create(AUnit^.Index));
-    LObj.AddPair('symbol', 'AAPL');
-    LObj.AddPair('price', TJSONNumber.Create(192.45 + AUnit^.Index * 0.01));
-    LObj.AddPair('ok', TJSONBool.Create(True));
-    LText := LObj.ToJSON;
-  finally
-    LObj.Free;
-  end;
-  LParsed := TJSONObject(TJSONObject.ParseJSONValue(LText));
-  try
-    if (LParsed = nil) or (LParsed.GetValue<Integer>('id') <> AUnit^.Index) then
-      raise Exception.Create('JSON id mismatch');
-  finally
-    LParsed.Free;
+  for J := 1 to LOOP_COUNT do
+  begin
+    LObj := TJSONObject.Create;
+    try
+      LObj.AddPair('id', TJSONNumber.Create(AUnit^.Index + J));
+      LObj.AddPair('symbol', 'AAPL');
+      LObj.AddPair('price', TJSONNumber.Create(192.45 + AUnit^.Index * 0.01));
+      LObj.AddPair('ok', TJSONBool.Create(True));
+      LText := LObj.ToJSON;
+    finally
+      LObj.Free;
+    end;
+    LParsed := TJSONObject(TJSONObject.ParseJSONValue(LText));
+    try
+      if (LParsed = nil) or (LParsed.GetValue<Integer>('id') <> AUnit^.Index + J) then
+        raise Exception.Create('JSON id mismatch');
+    finally
+      LParsed.Free;
+    end;
   end;
 end;
 {$ENDIF}
@@ -331,7 +388,7 @@ end;
 
 procedure ExecuteZlibUnit(AUnit: PWorkUnit);
 const
-  RAW_LEN = 65536;
+  RAW_LEN = 262144;
 var
   LRaw, LOut: array of Byte;
   LCompStream, LDecompStream: TMemoryStream;
@@ -386,7 +443,7 @@ end;
 
 procedure ExecuteCryptoUnit(AUnit: PWorkUnit);
 const
-  PLAIN_LEN = 65536;
+  PLAIN_LEN = 524288;
 var
   LKey, LIv, LPlain, LCipher, LBack: TBytes;
   I: Integer;
@@ -523,7 +580,7 @@ begin
     LConn.Params.Values['Synchronous'] := 'Normal';
     LConn.Params.Values['BusyTimeout'] := '5000';
     LQry.Connection := LConn;
-    // Serialize connection open + write transaction for SQLite single-writer safety.
+    // Serialize connection open + write/read to avoid WAL busy-retry stalls across threads.
     GSqliteWriteLock.Enter;
     try
       LConn.Connected := True;
@@ -534,16 +591,16 @@ begin
       LQry.ParamByName('val').AsString := 'row-' + IntToStr(AUnit^.Index);
       LQry.ExecSQL;
       LConn.Commit;
+
+      LQry.SQL.Text := 'SELECT val FROM bench WHERE id = :id';
+      LQry.ParamByName('id').AsInteger := AUnit^.Index;
+      LQry.Open;
+      if LQry.FieldByName('val').AsString <> 'row-' + IntToStr(AUnit^.Index) then
+        raise Exception.Create('SQLite read mismatch');
+      LQry.Close;
     finally
       GSqliteWriteLock.Leave;
     end;
-
-    LQry.SQL.Text := 'SELECT val FROM bench WHERE id = :id';
-    LQry.ParamByName('id').AsInteger := AUnit^.Index;
-    LQry.Open;
-    if LQry.FieldByName('val').AsString <> 'row-' + IntToStr(AUnit^.Index) then
-      raise Exception.Create('SQLite read mismatch');
-    LQry.Close;
   finally
     LQry.Free;
     LConn.Free;
@@ -609,7 +666,7 @@ begin
   {$IFDEF MSWINDOWS}
   if AUnit^.ServerPort = 0 then
     raise Exception.Create('Loopback WebSocket server port is 0');
-  if not WsLoopbackEcho(AUnit^.ServerPort, 4, AnsiString('WS_PING_' + IntToStr(AUnit^.Index)), LErr) then
+  if not WsLoopbackEcho(AUnit^.ServerPort, 32, AnsiString('WS_PING_' + IntToStr(AUnit^.Index)), LErr) then
     raise Exception.Create(LErr);
   {$ELSE}
   raise Exception.Create('WebSocket loopback requires Windows Winsock');
@@ -622,7 +679,7 @@ var
   LSum: Int64;
 begin
   LSum := 0;
-  for I := 1 to 2000 do
+  for I := 1 to 350000 do
     Inc(LSum, (I * (AUnit^.Index + 1)) mod 97);
   AUnit^.SumOut := LSum;
 end;
@@ -652,38 +709,168 @@ begin
   end;
 end;
 
-{ TCoroWorker }
+{ Persistent Demo Worker Pool }
 
-constructor TCoroWorker.Create(const AUnits: TWorkUnitPtrArray; AStartIdx, ACount: Integer;
-  AEndpoint: TCoroPostEndpoint);
+procedure GrowPoolQueueLocked(ANeeded: Integer);
+var
+  LNewCap, I: Integer;
+  LNewBuf: TWorkUnitPtrArray;
+begin
+  if Length(GPoolQueue) >= ANeeded then
+    Exit;
+  LNewCap := Length(GPoolQueue);
+  if LNewCap < 256 then
+    LNewCap := 256;
+  while LNewCap < ANeeded do
+    LNewCap := LNewCap * 2;
+  SetLength(LNewBuf, LNewCap);
+  for I := 0 to GPoolCount - 1 do
+    LNewBuf[I] := GPoolQueue[(GPoolHead + I) mod Length(GPoolQueue)];
+  GPoolQueue := LNewBuf;
+  GPoolHead := 0;
+  GPoolTail := GPoolCount;
+end;
+
+procedure EnsureDemoWorkers(AWorkerCount: Integer);
+var
+  LOldLen, I: Integer;
+begin
+  if AWorkerCount < 1 then
+    AWorkerCount := 1;
+  if AWorkerCount > 16 then
+    AWorkerCount := 16;
+
+  GPoolLock.Enter;
+  try
+    if AtomicLoadInt(GPoolStop) <> 0 then
+      AtomicStoreInt(GPoolStop, 0);
+    if Length(GPoolQueue) = 0 then
+      GrowPoolQueueLocked(256);
+    LOldLen := Length(GPoolWorkers);
+    if LOldLen < AWorkerCount then
+    begin
+      SetLength(GPoolWorkers, AWorkerCount);
+      for I := LOldLen to AWorkerCount - 1 do
+      begin
+        GPoolWorkers[I] := TCoroPoolWorker.Create;
+        GPoolWorkers[I].Start;
+      end;
+    end;
+  finally
+    GPoolLock.Leave;
+  end;
+end;
+
+procedure EnqueueDemoBatch(const AUnits: TWorkUnitPtrArray; ACount: Integer);
+var
+  I, LCap: Integer;
+begin
+  if ACount <= 0 then
+    Exit;
+  GPoolLock.Enter;
+  try
+    GrowPoolQueueLocked(GPoolCount + ACount);
+    LCap := Length(GPoolQueue);
+    for I := 0 to ACount - 1 do
+    begin
+      GPoolQueue[GPoolTail] := AUnits[I];
+      Inc(GPoolTail);
+      if GPoolTail = LCap then
+        GPoolTail := 0;
+      Inc(GPoolCount);
+    end;
+    GPoolWakeWorkers.SetEvent;
+  finally
+    GPoolLock.Leave;
+  end;
+end;
+
+function DequeueDemoUnit(out AUnit: PWorkUnit): Boolean;
+begin
+  Result := False;
+  AUnit := nil;
+  GPoolLock.Enter;
+  try
+    if GPoolCount > 0 then
+    begin
+      AUnit := GPoolQueue[GPoolHead];
+      GPoolQueue[GPoolHead] := nil;
+      Inc(GPoolHead);
+      if GPoolHead = Length(GPoolQueue) then
+        GPoolHead := 0;
+      Dec(GPoolCount);
+      if GPoolCount = 0 then
+        GPoolWakeWorkers.ResetEvent;
+      Result := True;
+    end
+    else if AtomicLoadInt(GPoolStop) = 0 then
+      GPoolWakeWorkers.ResetEvent;
+  finally
+    GPoolLock.Leave;
+  end;
+end;
+
+procedure ShutdownDemoWorkers;
+var
+  LWorkers: TCoroPoolWorkerArray;
+  I: Integer;
+begin
+  if GPoolLock = nil then
+    Exit;
+  GPoolLock.Enter;
+  try
+    AtomicStoreInt(GPoolStop, 1);
+    LWorkers := GPoolWorkers;
+    GPoolWorkers := nil;
+    GPoolHead := 0;
+    GPoolTail := 0;
+    GPoolCount := 0;
+    if GPoolWakeWorkers <> nil then
+      GPoolWakeWorkers.SetEvent;
+  finally
+    GPoolLock.Leave;
+  end;
+
+  for I := 0 to Length(LWorkers) - 1 do
+  begin
+    LWorkers[I].WaitFor;
+    LWorkers[I].Free;
+  end;
+end;
+
+{ TCoroPoolWorker }
+
+constructor TCoroPoolWorker.Create;
 begin
   inherited Create(True);
   FreeOnTerminate := False;
-  FUnits := AUnits;
-  FStartIdx := AStartIdx;
-  FCount := ACount;
-  FEndpoint := AEndpoint;
-  FEndpoint.AddRef;
 end;
 
-procedure TCoroWorker.Execute;
+procedure TCoroPoolWorker.Execute;
 var
-  I: Integer;
   LUnit: PWorkUnit;
+  LBatch: PWorkBatch;
 begin
-  try
-    for I := FStartIdx to FStartIdx + FCount - 1 do
+  while True do
+  begin
+    if DequeueDemoUnit(LUnit) then
     begin
-      LUnit := FUnits[I];
+      LBatch := LUnit^.Batch;
       ExecuteOneUnit(LUnit);
       if LUnit^.Ok then
         LUnit^.Future.TrySetSucceeded
       else
         LUnit^.Future.TrySetFailed(MakeErrorSnapshot(1, 'EBench', LUnit^.ErrorMsg));
-      FEndpoint.PostWake(LUnit^.Token, wrCompleted);
+      LBatch^.Endpoint.PostWake(LUnit^.Token, wrCompleted);
+      AtomicDecInt(LBatch^.Remaining);
+      LBatch^.DoneEvent.SetEvent;
+    end
+    else
+    begin
+      if AtomicLoadInt(GPoolStop) <> 0 then
+        Break;
+      GPoolWakeWorkers.WaitFor(INFINITE);
     end;
-  finally
-    FEndpoint.Release;
   end;
 end;
 
@@ -691,14 +878,14 @@ function RunDemoScenario(AScenario: TDemoScenarioId; AMode: TDemoMode;
   const AConfig: TDemoRunConfig; AOnPump: TDemoUiPumpProc;
   AUserData: Pointer): TDemoBenchResult;
 var
-  LCount, I, LWorkerCount, LPerWorker, LStartIdx, LChunk, LDone: Integer;
+  LCount, I, LWorkerCount, LDone: Integer;
   LUnits: TWorkUnitPtrArray;
   LUnitPool: TCoroBlockPool;
   LFramePool: TCoroBlockPool;
   LSched: TCoroScheduler;
   LEndpoint: TCoroPostEndpoint;
+  LBatch: TWorkBatch;
   LFrames: array of PDemoFrame;
-  LWorkers: array of TCoroWorker;
   LDbPath: string;
   {$IFNDEF FPC}
   LDriverLink: TFDPhysSQLiteDriverLink;
@@ -734,7 +921,19 @@ begin
       LDriverLink.VendorLib := AConfig.SqliteDllPath;
     {$ENDIF}
     LDbPath := IncludeTrailingPathDelimiter(AConfig.TempDir) + 'coro_demo_bench.db';
-    InitDemoSqliteDb(LDbPath);
+    try
+      InitDemoSqliteDb(LDbPath);
+    except
+      on E: Exception do
+      begin
+        Result.Success := False;
+        Result.ErrorMessage := E.ClassName + ': ' + E.Message;
+        {$IFNDEF FPC}
+        LDriverLink.Free;
+        {$ENDIF}
+        Exit;
+      end;
+    end;
   end;
 
   LUnitPool := TCoroBlockPool.Create(SizeOf(TWorkUnit), LCount, False);
@@ -764,13 +963,15 @@ begin
     begin
       LWorkerCount := AConfig.WorkerCount;
       if LWorkerCount < 1 then LWorkerCount := 1;
-      if LWorkerCount > LCount then LWorkerCount := LCount;
+      EnsureDemoWorkers(LWorkerCount);
 
       LFramePool := TCoroBlockPool.Create(SizeOf(TDemoFrame), LCount, False);
       LSched := TCoroScheduler.Create;
       LEndpoint := TCoroPostEndpoint.Create(LSched);
+      LBatch.Endpoint := LEndpoint;
+      LBatch.DoneEvent := SyncObjs.TEvent.Create(nil, False, False, '');
+      LBatch.Remaining := LCount;
       SetLength(LFrames, LCount);
-      SetLength(LWorkers, LWorkerCount);
       try
         LSched.Reserve(LCount + 8, LCount + 8, LCount + 8, 16);
         for I := 0 to LCount - 1 do
@@ -779,27 +980,15 @@ begin
           FillChar(LFrames[I]^, SizeOf(TDemoFrame), 0);
           LFrames[I]^.Scheduler := LSched;
           LUnits[I]^.Future := TCoroFuture.Create;
+          LUnits[I]^.Batch := @LBatch;
           LSched.Spawn(LFrames[I], DemoWaitResume, nil);
         end;
         LSched.Poll(LCount + 8, 0);
         for I := 0 to LCount - 1 do
           LUnits[I]^.Token := LFrames[I]^.Token;
 
-        LPerWorker := LCount div LWorkerCount;
-        LStartIdx := 0;
-        for I := 0 to LWorkerCount - 1 do
-        begin
-          if I = LWorkerCount - 1 then
-            LChunk := LCount - LStartIdx
-          else
-            LChunk := LPerWorker;
-          LWorkers[I] := TCoroWorker.Create(LUnits, LStartIdx, LChunk, LEndpoint);
-          Inc(LStartIdx, LChunk);
-        end;
-
         LStartMs := NowMsDouble;
-        for I := 0 to LWorkerCount - 1 do
-          LWorkers[I].Start;
+        EnqueueDemoBatch(LUnits, LCount);
 
         repeat
           LPollStart := NowMsDouble;
@@ -815,15 +1004,13 @@ begin
             if LFrames[I]^.WakeCount = 1 then
               Inc(LDone);
           if LDone < LCount then
-            Sleep(1);
+            LBatch.DoneEvent.WaitFor(10);
         until LDone = LCount;
         Result.ElapsedMs := NowMsDouble - LStartMs;
 
-        for I := 0 to LWorkerCount - 1 do
-        begin
-          LWorkers[I].WaitFor;
-          LWorkers[I].Free;
-        end;
+        // Guarantee every worker finished AtomicDecInt(Remaining) + SetEvent before teardown.
+        while AtomicLoadInt(LBatch.Remaining) > 0 do
+          LBatch.DoneEvent.WaitFor(5);
       finally
         for I := 0 to LCount - 1 do
         begin
@@ -837,6 +1024,7 @@ begin
         end;
         LEndpoint.Detach;
         LEndpoint.Release;
+        LBatch.DoneEvent.Free;
         LSched.Free;
         LFramePool.Free;
       end;
@@ -886,8 +1074,15 @@ end;
 
 initialization
   GSqliteWriteLock := SyncObjs.TCriticalSection.Create;
+  GPoolLock := SyncObjs.TCriticalSection.Create;
+  GPoolWakeWorkers := SyncObjs.TEvent.Create(nil, True, False, '');
 
 finalization
+  ShutdownDemoWorkers;
+  GPoolWakeWorkers.Free;
+  GPoolWakeWorkers := nil;
+  GPoolLock.Free;
+  GPoolLock := nil;
   GSqliteWriteLock.Free;
   GSqliteWriteLock := nil;
 

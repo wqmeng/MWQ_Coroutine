@@ -21,8 +21,9 @@ MWQ_Coroutine 是面向 Delphi 和 Free Pascal（含 Lazarus）的通用无栈�
   - **Delphi VCL**（`demo/vcl/CoroStressVcl.dpr`、`Vcl.Skia` SVG、`WM_CORO_WAKE` 唤醒）：DCC32 `10/10`、DCC64 `10/10`。
   - **Delphi FMX**（`demo/fmx/CoroStressFmx.dpr`、`FMX.Skia` SVG、定时器+原子唤醒）：DCC32 `10/10`、DCC64 `10/10`。
   - **Lazarus 4.8 LCL**（`demo/lazarus/CoroStressLaz.lpi`、矢量 SVG 预览、`QueueAsyncCall` 唤醒）：FPC 3.2.2 x86_64-win64 `10/10`。
+- **Demo 线程池与界面修复（`v1.2.1-gui-stress-demos`）：** 将每场景建/毁线程与 `Sleep(1)` 轮询替换为常驻 4 线程环形缓冲池与 `TEvent` 唤醒；提高纯 CPU 场景工作量；捕获 `InitDemoSqliteDb` 异常避免弹窗；修复柱状图文字重叠、FMX `Canvas.Clear` 抹除 `FpnlSvg` 预览区，以及顶部心跳拆分为传统/协程最大卡顿。全部 5 个目标 `10/10`（`Failed=0`）。
 - **暂缓：** M4 TradeHub 宿主试点暂缓，保持 TradeHub、`MWQ_StockPack` 与 `MWQ_ThreadPool` 原状稳定运行。
-- **状态：** 已在 `v1.2.0-gui-stress-demos` 暂停，待确认后进入第二阶段（M6 Pascal 源码转换器）。
+- **状态：** 已在 `v1.2.1-gui-stress-demos` 暂停，待确认后进入第二阶段（M6 Pascal 源码转换器）。
 
 ## 开发计划与进度
 

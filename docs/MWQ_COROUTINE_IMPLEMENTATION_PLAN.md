@@ -361,6 +361,26 @@ All 3 frameworks share `demo/common/` (10 scenarios: File I/O, Stream, JSON, SVG
   3. FPC 3.2.2 `sqlite3conn` deadlocks when 4 threads concurrently call `Open` + `PRAGMA busy_timeout` on one WAL DB; serializing connection access resolves it.
   4. Use `SyncObjs.TCriticalSection` explicitly so FPC `Windows.TCriticalSection` record does not shadow the class.
 
+**Persistent worker pool & UI fixes (`v1.2.1-gui-stress-demos`, 2026-12-26):**
+- Replaced per-scenario `TThread` create/destroy and `Sleep(1)` polling (~15.6 ms timer tick granularity) in `Demo.Coro.BenchEngine.pas` with a persistent 4-worker ring-buffer pool and `TEvent` wakeup (cleanly stopped via `ShutdownDemoWorkers` in form `Destroy` and `finalization`).
+- Increased CPU-only workloads (`dsStream`, `dsJson`, `dsZlib`, `dsCrypto`, `dsWebSocket`, `dsProducerConsumer`), serialized FireDAC `SELECT` alongside writes for SQLite WAL safety, caught `InitDemoSqliteDb` failures without modal dialogs, and checked EXE-local `sqlite3.dll` first across all 3 GUI demos.
+- Fixed UI layout across VCL/FMX/LCL: positioned chart value labels after `Max(TraditionalBar, CoroutineBar) + 6` (widened right plot margin to `145 px`), replaced FMX `Canvas.Clear` with `Canvas.FillRect` so `FpnlSvg`/`TSkSvg` is no longer wiped, and separated Traditional vs Coroutine max UI stall in the top heartbeat label (both `en`/`zh_CN` `.po`/`.mo` revalidated via `msgfmt -c`).
+
+| Scenario | VCL32 (Trad / Coro / Sp) | VCL64 | FMX32 | FMX64 | Lazarus Win64 |
+|---|---|---|---|---|---|
+| File I/O | 172.00 / 64.37 ms (**2.67x**) | 174.19 / 69.60 ms (**2.50x**) | 177.77 / 66.12 ms (**2.69x**) | 178.50 / 64.30 ms (**2.78x**) | 176.00 / 64.00 ms (**2.75x**) |
+| Stream | 22.05 / 17.53 ms (**1.26x**) | 30.61 / 35.20 ms (0.87x) | 21.90 / 23.56 ms (0.93x) | 28.32 / 37.03 ms (0.76x) | 28.00 / 8.00 ms (**3.50x**) |
+| JSON | 18.60 / 51.77 ms (0.36x) | 17.93 / 47.54 ms (0.38x) | 18.02 / 54.25 ms (0.33x) | 19.71 / 52.66 ms (0.37x) | 28.00 / 212.00 ms (0.13x) |
+| SVG | 50.31 / 51.35 ms (0.98x) | 46.47 / 23.43 ms (**1.98x**) | 45.99 / 22.01 ms (**2.09x**) | 49.26 / 26.27 ms (**1.87x**) | 52.00 / 24.00 ms (**2.17x**) |
+| ZLib | 41.34 / 23.52 ms (**1.76x**) | 45.90 / 42.44 ms (**1.08x**) | 40.80 / 40.38 ms (**1.01x**) | 47.00 / 31.06 ms (**1.51x**) | 92.00 / 28.00 ms (**3.29x**) |
+| AES-256 | 62.95 / 71.58 ms (0.88x) | 109.65 / 82.68 ms (**1.33x**) | 66.94 / 85.50 ms (0.78x) | 108.74 / 72.44 ms (**1.50x**) | 68.00 / 24.00 ms (**2.83x**) |
+| SQLite WAL | 19.33 / 27.96 ms (0.69x) | 19.67 / 62.96 ms (0.31x) | 20.65 / 117.11 ms (0.18x) | 18.47 / 71.81 ms (0.26x) | 20.00 / 24.00 ms (0.83x) |
+| HTTP GET/POST | 498.51 / 127.89 ms (**3.90x**) | 495.31 / 141.38 ms (**3.50x**) | 500.88 / 125.86 ms (**3.98x**) | 497.80 / 126.23 ms (**3.94x**) | 636.00 / 176.00 ms (**3.61x**) |
+| WebSocket | 21.29 / 10.70 ms (**1.99x**) | 29.04 / 10.52 ms (**2.76x**) | 32.71 / 12.17 ms (**2.69x**) | 29.50 / 11.30 ms (**2.61x**) | 20.00 / 12.00 ms (**1.67x**) |
+| Producer-Consumer | 36.48 / 10.36 ms (**3.52x**) | 19.24 / 7.03 ms (**2.74x**) | 37.65 / 10.02 ms (**3.76x**) | 20.89 / 5.88 ms (**3.55x**) | 44.00 / 20.00 ms (**2.20x**) |
+
+All 5 targets exited `0` (`Failed=0`). Note: `JSON` (`System.JSON` / `fpjson`) and `SQLite WAL` (single-writer lock / FireDAC connection churn) remain limited by global allocator/connection serialization, while keeping the UI thread responsive.
+
 ## 9. M6 — Add a Pascal source translator if needed
 
 **Entry criteria** Start when the M4 pilot shows repeated mistakes in handwritten state machines involving loops, nested waits, or error cleanup, and the M1–M3 runtime interfaces are stable. Use the smallest real example to define the syntax subset. Translating host code does not change where DWScript can suspend internally.

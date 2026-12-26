@@ -56,10 +56,12 @@ type
     FAutoRun: Boolean;
     FAutoOutFile: string;
     FTickCount: Integer;
-    FLastTickMs: UInt64;
-    FMaxStallMs: Double;
+    FTradMaxStallMs: Double;
+    FCoroMaxStallMs: Double;
     FWakePending: Integer;
     FRunning: Boolean;
+    procedure UpdateMaxStalls(const APair: TDemoScenarioPair);
+    procedure UpdateHeartbeatLabel;
     procedure BuildUi;
     procedure ApplyTranslations;
     procedure PopulateGrid;
@@ -154,11 +156,15 @@ begin
   LDll := ParseArgValue('--sqlite=');
   if LDll = '' then
   begin
-    {$IFDEF WIN64}
-    LDll := 'D:\Program Files (x86)\Embarcadero\Studio\37.0\bin64\sqlite3.dll';
-    {$ELSE}
-    LDll := 'D:\Program Files (x86)\Embarcadero\Studio\37.0\bin\sqlite3.dll';
-    {$ENDIF}
+    LDll := IncludeTrailingPathDelimiter(ExtractFilePath(ParamStr(0))) + 'sqlite3.dll';
+    if not FileExists(LDll) then
+    begin
+      {$IFDEF WIN64}
+      LDll := 'D:\Program Files (x86)\Embarcadero\Studio\37.0\bin64\sqlite3.dll';
+      {$ELSE}
+      LDll := 'D:\Program Files (x86)\Embarcadero\Studio\37.0\bin\sqlite3.dll';
+      {$ENDIF}
+    end;
   end;
   FAutoRun := HasFlag('--run-all-and-exit');
   FAutoOutFile := ParseArgValue('--out=');
@@ -187,7 +193,6 @@ begin
   PopulateGrid;
   FSvgView.Svg.Source := GenerateBenchmarkSvg(12);
 
-  FLastTickMs := GetTickCount64;
   FHeartbeatTimer := TTimer.Create(Self);
   FHeartbeatTimer.Interval := 16;
   FHeartbeatTimer.OnTimer := HandleHeartbeat;
@@ -206,6 +211,7 @@ destructor TfrmCoroStressFmx.Destroy;
 begin
   if FHeartbeatTimer <> nil then
     FHeartbeatTimer.Enabled := False;
+  ShutdownDemoWorkers;
   if FServer <> nil then
   begin
     FServer.StopServer;
@@ -260,11 +266,11 @@ begin
 
   FlblStatus := TLabel.Create(Self);
   FlblStatus.Parent := FpnlTop;
-  FlblStatus.SetBounds(540, 14, 260, 20);
+  FlblStatus.SetBounds(540, 14, 200, 20);
 
   FlblHeartbeat := TLabel.Create(Self);
   FlblHeartbeat.Parent := FpnlTop;
-  FlblHeartbeat.SetBounds(810, 14, 290, 20);
+  FlblHeartbeat.SetBounds(748, 14, 362, 20);
 
   FGrid := TStringGrid.Create(Self);
   FGrid.Parent := Self;
@@ -282,11 +288,13 @@ begin
   FpnlBottom := TLayout.Create(Self);
   FpnlBottom.Parent := Self;
   FpnlBottom.Align := TAlignLayout.Client;
+  FpnlBottom.ClipChildren := True;
 
   FpnlSvg := TPanel.Create(Self);
   FpnlSvg.Parent := FpnlBottom;
   FpnlSvg.Align := TAlignLayout.Right;
-  FpnlSvg.Width := 380;
+  FpnlSvg.Width := 340;
+  FpnlSvg.ClipChildren := True;
 
   FlblSvgTitle := TLabel.Create(Self);
   FlblSvgTitle.Parent := FpnlSvg;
@@ -301,6 +309,7 @@ begin
   FChartBox := TPaintBox.Create(Self);
   FChartBox.Parent := FpnlBottom;
   FChartBox.Align := TAlignLayout.Client;
+  FChartBox.ClipChildren := True;
   FChartBox.OnPaint := HandleChartPaint;
 end;
 
@@ -320,7 +329,23 @@ begin
   FGrid.Columns[5].Header := _('UI Stall Coro (ms)');
   FGrid.Columns[6].Header := _('Status');
   PopulateGrid;
+  UpdateHeartbeatLabel;
   FChartBox.Repaint;
+end;
+
+procedure TfrmCoroStressFmx.UpdateMaxStalls(const APair: TDemoScenarioPair);
+begin
+  if APair.Traditional.MaxUiStallMs > FTradMaxStallMs then
+    FTradMaxStallMs := APair.Traditional.MaxUiStallMs;
+  if APair.Coroutine.MaxUiStallMs > FCoroMaxStallMs then
+    FCoroMaxStallMs := APair.Coroutine.MaxUiStallMs;
+  UpdateHeartbeatLabel;
+end;
+
+procedure TfrmCoroStressFmx.UpdateHeartbeatLabel;
+begin
+  FlblHeartbeat.Text := Format(_('Ticks: %d | Max Stall Trad: %.1f ms | Coro: %.1f ms'),
+    [FTickCount, FTradMaxStallMs, FCoroMaxStallMs]);
 end;
 
 procedure TfrmCoroStressFmx.PopulateGrid;
@@ -366,6 +391,7 @@ begin
   Application.ProcessMessages;
   try
     FPairs[AIndex] := RunDemoPair(FPairs[AIndex].Scenario, FConfig, FmxUiPump, Self);
+    UpdateMaxStalls(FPairs[AIndex]);
     if (FPairs[AIndex].Scenario = dsSvg) and (FPairs[AIndex].Coroutine.SvgPreviewXml <> '') then
       FSvgView.Svg.Source := FPairs[AIndex].Coroutine.SvgPreviewXml;
     PopulateGrid;
@@ -394,6 +420,7 @@ begin
     for I := 0 to Length(FPairs) - 1 do
     begin
       FPairs[I] := RunDemoPair(FPairs[I].Scenario, FConfig, FmxUiPump, Self);
+      UpdateMaxStalls(FPairs[I]);
       if not FPairs[I].HasBoth then
         Inc(LFailed);
       if (FPairs[I].Scenario = dsSvg) and (FPairs[I].Coroutine.SvgPreviewXml <> '') then
@@ -456,18 +483,9 @@ begin
 end;
 
 procedure TfrmCoroStressFmx.HandleHeartbeat(Sender: TObject);
-var
-  LNow: UInt64;
-  LDt: Double;
 begin
   Inc(FTickCount);
-  LNow := GetTickCount64;
-  LDt := LNow - FLastTickMs;
-  FLastTickMs := LNow;
-  if LDt > FMaxStallMs then
-    FMaxStallMs := LDt;
-  FlblHeartbeat.Text := Format(_('UI Heartbeat: %d ticks | Max Stall: %.1f ms'),
-    [FTickCount, FMaxStallMs]);
+  UpdateHeartbeatLabel;
   if TInterlocked.Exchange(FWakePending, 0) <> 0 then
     FChartBox.Repaint;
 end;
@@ -475,66 +493,66 @@ end;
 procedure TfrmCoroStressFmx.HandleChartPaint(Sender: TObject; Canvas: TCanvas);
 var
   LRows: TDemoChartRowArray;
-  LMaxMs: Double;
+  LMaxMs, LBarRight: Double;
   I: Integer;
   LR: TRectF;
 begin
-  Canvas.BeginScene;
-  try
-    Canvas.Clear(TAlphaColors.White);
-    Canvas.Fill.Color := TAlphaColors.Black;
-    Canvas.Font.Style := [TFontStyle.fsBold];
-    Canvas.FillText(RectF(10, 6, FChartBox.Width - 200, 26),
-      _('Performance Comparison (ms, lower is better)'), False, 1.0, [], TTextAlign.Leading);
+  // Never call Canvas.Clear inside FMX TPaintBox.OnPaint: it wipes the whole form surface including sibling panels.
+  Canvas.Fill.Color := TAlphaColors.White;
+  Canvas.FillRect(RectF(0, 0, FChartBox.Width, FChartBox.Height), 0, 0, [], 1.0);
+  Canvas.Fill.Color := TAlphaColors.Black;
+  Canvas.Font.Style := [TFontStyle.fsBold];
+  Canvas.FillText(RectF(10, 6, FChartBox.Width - 200, 26),
+    _('Performance Comparison (ms, lower is better)'), False, 1.0, [], TTextAlign.Leading);
 
-    // Legend.
+  // Legend.
+  Canvas.Fill.Color := $FF3B82F6;
+  Canvas.FillRect(RectF(FChartBox.Width - 190, 8, FChartBox.Width - 176, 20), 0, 0, [], 1.0);
+  Canvas.Fill.Color := TAlphaColors.Black;
+  Canvas.Font.Style := [];
+  Canvas.FillText(RectF(FChartBox.Width - 172, 6, FChartBox.Width - 100, 24),
+    _('Traditional'), False, 1.0, [], TTextAlign.Leading);
+  Canvas.Fill.Color := $FF10B981;
+  Canvas.FillRect(RectF(FChartBox.Width - 95, 8, FChartBox.Width - 81, 20), 0, 0, [], 1.0);
+  Canvas.Fill.Color := TAlphaColors.Black;
+  Canvas.FillText(RectF(FChartBox.Width - 77, 6, FChartBox.Width - 4, 24),
+    _('Coroutine'), False, 1.0, [], TTextAlign.Leading);
+
+  BuildChartLayout(FPairs, FChartBox.Width, FChartBox.Height, LRows, LMaxMs);
+  for I := 0 to Length(LRows) - 1 do
+  begin
+    Canvas.Fill.Color := TAlphaColors.Black;
+    Canvas.FillText(
+      RectF(LRows[I].LabelRect.Left, LRows[I].LabelRect.Top,
+            LRows[I].LabelRect.Left + LRows[I].LabelRect.Width,
+            LRows[I].LabelRect.Top + LRows[I].LabelRect.Height),
+      _(ScenarioTitleKey(LRows[I].Scenario)), False, 1.0, [], TTextAlign.Leading);
+
     Canvas.Fill.Color := $FF3B82F6;
-    Canvas.FillRect(RectF(FChartBox.Width - 190, 8, FChartBox.Width - 176, 20), 0, 0, [], 1.0);
-    Canvas.Fill.Color := TAlphaColors.Black;
-    Canvas.Font.Style := [];
-    Canvas.FillText(RectF(FChartBox.Width - 172, 6, FChartBox.Width - 100, 24),
-      _('Traditional'), False, 1.0, [], TTextAlign.Leading);
-    Canvas.Fill.Color := $FF10B981;
-    Canvas.FillRect(RectF(FChartBox.Width - 95, 8, FChartBox.Width - 81, 20), 0, 0, [], 1.0);
-    Canvas.Fill.Color := TAlphaColors.Black;
-    Canvas.FillText(RectF(FChartBox.Width - 77, 6, FChartBox.Width - 4, 24),
-      _('Coroutine'), False, 1.0, [], TTextAlign.Leading);
+    LR := RectF(LRows[I].TraditionalBar.Left, LRows[I].TraditionalBar.Top,
+      LRows[I].TraditionalBar.Left + LRows[I].TraditionalBar.Width,
+      LRows[I].TraditionalBar.Top + LRows[I].TraditionalBar.Height);
+    Canvas.FillRect(LR, 0, 0, [], 1.0);
 
-    BuildChartLayout(FPairs, FChartBox.Width, FChartBox.Height, LRows, LMaxMs);
-    for I := 0 to Length(LRows) - 1 do
+    Canvas.Fill.Color := $FF10B981;
+    LR := RectF(LRows[I].CoroutineBar.Left, LRows[I].CoroutineBar.Top,
+      LRows[I].CoroutineBar.Left + LRows[I].CoroutineBar.Width,
+      LRows[I].CoroutineBar.Top + LRows[I].CoroutineBar.Height);
+    Canvas.FillRect(LR, 0, 0, [], 1.0);
+
+    if LRows[I].Valid then
     begin
+      LBarRight := LRows[I].TraditionalBar.Left + LRows[I].TraditionalBar.Width;
+      if (LRows[I].CoroutineBar.Left + LRows[I].CoroutineBar.Width) > LBarRight then
+        LBarRight := LRows[I].CoroutineBar.Left + LRows[I].CoroutineBar.Width;
       Canvas.Fill.Color := TAlphaColors.Black;
       Canvas.FillText(
-        RectF(LRows[I].LabelRect.Left, LRows[I].LabelRect.Top,
-              LRows[I].LabelRect.Left + LRows[I].LabelRect.Width,
-              LRows[I].LabelRect.Top + LRows[I].LabelRect.Height),
-        _(ScenarioTitleKey(LRows[I].Scenario)), False, 1.0, [], TTextAlign.Leading);
-
-      Canvas.Fill.Color := $FF3B82F6;
-      LR := RectF(LRows[I].TraditionalBar.Left, LRows[I].TraditionalBar.Top,
-        LRows[I].TraditionalBar.Left + LRows[I].TraditionalBar.Width,
-        LRows[I].TraditionalBar.Top + LRows[I].TraditionalBar.Height);
-      Canvas.FillRect(LR, 0, 0, [], 1.0);
-
-      Canvas.Fill.Color := $FF10B981;
-      LR := RectF(LRows[I].CoroutineBar.Left, LRows[I].CoroutineBar.Top,
-        LRows[I].CoroutineBar.Left + LRows[I].CoroutineBar.Width,
-        LRows[I].CoroutineBar.Top + LRows[I].CoroutineBar.Height);
-      Canvas.FillRect(LR, 0, 0, [], 1.0);
-
-      if LRows[I].Valid then
-      begin
-        Canvas.Fill.Color := TAlphaColors.Black;
-        Canvas.FillText(
-          RectF(LRows[I].TraditionalBar.Left + LRows[I].TraditionalBar.Width + 4,
-                LRows[I].TraditionalBar.Top - 1, FChartBox.Width - 4,
-                LRows[I].CoroutineBar.Top + LRows[I].CoroutineBar.Height + 2),
-          Format('%.1f / %.1f (%.2fx)', [LRows[I].TraditionalMs, LRows[I].CoroutineMs, LRows[I].Speedup]),
-          False, 1.0, [], TTextAlign.Leading);
-      end;
+        RectF(LBarRight + 6,
+              LRows[I].TraditionalBar.Top - 1, FChartBox.Width - 4,
+              LRows[I].CoroutineBar.Top + LRows[I].CoroutineBar.Height + 2),
+        Format('%.1f / %.1f (%.2fx)', [LRows[I].TraditionalMs, LRows[I].CoroutineMs, LRows[I].Speedup]),
+        False, 1.0, [], TTextAlign.Leading);
     end;
-  finally
-    Canvas.EndScene;
   end;
 end;
 

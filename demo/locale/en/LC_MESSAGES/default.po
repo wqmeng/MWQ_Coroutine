@@ -94,8 +94,8 @@ msgstr "WebSocket (Echo Loopback)"
 msgid "Producer-Consumer (Multi-Task)"
 msgstr "Producer-Consumer (Multi-Task)"
 
-msgid "UI Heartbeat: %d ticks | Max Stall: %.1f ms"
-msgstr "UI Heartbeat: %d ticks | Max Stall: %.1f ms"
+msgid "Ticks: %d | Max Stall Trad: %.1f ms | Coro: %.1f ms"
+msgstr "Ticks: %d | Max Stall Trad: %.1f ms | Coro: %.1f ms"
 
 msgid "Completed %d scenarios. Failed: %d."
 msgstr "Completed %d scenarios. Failed: %d."
