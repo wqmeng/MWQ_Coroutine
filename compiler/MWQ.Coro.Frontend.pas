@@ -62,10 +62,10 @@ type
     procedure ParseStmtList(var AStmts: TCoroStmtArray; const ATerm1, ATerm2, ATerm3: string);
     function ParseCoroutineRoutine(AMarkerLine, AMarkerCol: Integer): TCoroRoutineAst;
     procedure ParseUnit;
-    procedure ValidateExpr(AExpr: TCoroExpr; AInCleanup, AInTryExcept,
-      AInUnsupportedFlow: Boolean; const AFlowKind: string; AStandaloneOk: Boolean);
-    procedure ValidateStmt(AStmt: TCoroStmt; AInCleanup, AInTryExcept,
-      AInUnsupportedFlow: Boolean; const AFlowKind: string);
+    procedure ValidateExpr(AExpr: TCoroExpr; AInCleanup, AInTryExcept: Boolean;
+      AStandaloneOk: Boolean);
+    procedure ValidateStmt(AStmt: TCoroStmt; AInCleanup, AInTryExcept: Boolean;
+      ALoopDepth: Integer);
     procedure ValidateRoutine(ARoutine: TCoroRoutineAst);
     procedure AddRoutine(ARoutine: TCoroRoutineAst);
   public
@@ -698,7 +698,7 @@ end;
 function TCoroParsedUnit.ParseStmt: TCoroStmt;
 var
   LT: TCoroToken;
-  LExpr: TCoroExpr;
+  LExpr, LRange: TCoroExpr;
   LN: Integer;
   LArm: TCoroCaseArm;
 begin
@@ -795,6 +795,15 @@ begin
       LArm.Body := nil;
       repeat
         LExpr := ParseExpr;
+        if IsSym('..') then
+        begin
+          LT := Advance;
+          LRange := TCoroExpr.Create(ekBinary, LT.Line, LT.Col);
+          LRange.Op := '..';
+          LRange.Left := LExpr;
+          LRange.Right := ParseExpr;
+          LExpr := LRange;
+        end;
         LN := Length(LArm.Labels);
         SetLength(LArm.Labels, LN + 1);
         LArm.Labels[LN] := LExpr;
@@ -1014,8 +1023,8 @@ begin
       'No implementation procedure marked with { @coroutine } was found.');
 end;
 
-procedure TCoroParsedUnit.ValidateExpr(AExpr: TCoroExpr; AInCleanup, AInTryExcept,
-  AInUnsupportedFlow: Boolean; const AFlowKind: string; AStandaloneOk: Boolean);
+procedure TCoroParsedUnit.ValidateExpr(AExpr: TCoroExpr; AInCleanup, AInTryExcept: Boolean;
+  AStandaloneOk: Boolean);
 var
   I: Integer;
 begin
@@ -1029,9 +1038,6 @@ begin
     else if AInTryExcept then
       FDiags.AddError(FFileName, AExpr.Line, AExpr.Col, 'CORO006',
         'try..except blocks cannot span an Await suspension point.')
-    else if AInUnsupportedFlow then
-      FDiags.AddError(FFileName, AExpr.Line, AExpr.Col, 'CORO008',
-        Format('Await inside a %s statement is not supported in this release.', [AFlowKind]))
     else if not AStandaloneOk then
       FDiags.AddError(FFileName, AExpr.Line, AExpr.Col, 'CORO005',
         'Only standalone single Await(future) statements are supported.')
@@ -1040,17 +1046,17 @@ begin
         Format('Await expects exactly 1 argument, got %d.', [Length(AExpr.Args)]));
     // Check nested Await inside argument list.
     for I := 0 to Length(AExpr.Args) - 1 do
-      ValidateExpr(AExpr.Args[I], AInCleanup, AInTryExcept, AInUnsupportedFlow, AFlowKind, False);
+      ValidateExpr(AExpr.Args[I], AInCleanup, AInTryExcept, False);
     Exit;
   end;
-  ValidateExpr(AExpr.Left, AInCleanup, AInTryExcept, AInUnsupportedFlow, AFlowKind, False);
-  ValidateExpr(AExpr.Right, AInCleanup, AInTryExcept, AInUnsupportedFlow, AFlowKind, False);
+  ValidateExpr(AExpr.Left, AInCleanup, AInTryExcept, False);
+  ValidateExpr(AExpr.Right, AInCleanup, AInTryExcept, False);
   for I := 0 to Length(AExpr.Args) - 1 do
-    ValidateExpr(AExpr.Args[I], AInCleanup, AInTryExcept, AInUnsupportedFlow, AFlowKind, False);
+    ValidateExpr(AExpr.Args[I], AInCleanup, AInTryExcept, False);
 end;
 
-procedure TCoroParsedUnit.ValidateStmt(AStmt: TCoroStmt; AInCleanup, AInTryExcept,
-  AInUnsupportedFlow: Boolean; const AFlowKind: string);
+procedure TCoroParsedUnit.ValidateStmt(AStmt: TCoroStmt; AInCleanup, AInTryExcept: Boolean;
+  ALoopDepth: Integer);
 var
   I: Integer;
 begin
@@ -1066,59 +1072,79 @@ begin
         'for..in loops are not supported inside a coroutine.');
     skFor:
       begin
-        ValidateExpr(AStmt.ForStart, AInCleanup, AInTryExcept, True, 'for', False);
-        ValidateExpr(AStmt.ForEnd, AInCleanup, AInTryExcept, True, 'for', False);
-        ValidateStmt(AStmt.Body, AInCleanup, AInTryExcept, True, 'for');
+        ValidateExpr(AStmt.ForStart, AInCleanup, AInTryExcept, False);
+        ValidateExpr(AStmt.ForEnd, AInCleanup, AInTryExcept, False);
+        ValidateStmt(AStmt.Body, AInCleanup, AInTryExcept, ALoopDepth + 1);
       end;
     skRepeat:
       begin
         for I := 0 to Length(AStmt.Stmts) - 1 do
-          ValidateStmt(AStmt.Stmts[I], AInCleanup, AInTryExcept, True, 'repeat');
-        ValidateExpr(AStmt.Expr, AInCleanup, AInTryExcept, True, 'repeat', False);
+          ValidateStmt(AStmt.Stmts[I], AInCleanup, AInTryExcept, ALoopDepth + 1);
+        ValidateExpr(AStmt.Expr, AInCleanup, AInTryExcept, False);
       end;
     skCase:
       begin
-        ValidateExpr(AStmt.Expr, AInCleanup, AInTryExcept, True, 'case', False);
+        ValidateExpr(AStmt.Expr, AInCleanup, AInTryExcept, False);
         for I := 0 to Length(AStmt.CaseArms) - 1 do
-          ValidateStmt(AStmt.CaseArms[I].Body, AInCleanup, AInTryExcept, True, 'case');
-        ValidateStmt(AStmt.ElseBody, AInCleanup, AInTryExcept, True, 'case');
+          ValidateStmt(AStmt.CaseArms[I].Body, AInCleanup, AInTryExcept, ALoopDepth);
+        ValidateStmt(AStmt.ElseBody, AInCleanup, AInTryExcept, ALoopDepth);
       end;
     skSimple:
-      ValidateExpr(AStmt.Expr, AInCleanup, AInTryExcept, AInUnsupportedFlow, AFlowKind, True);
+      begin
+        if IsBreakStmt(AStmt) or IsContinueStmt(AStmt) then
+        begin
+          if AInCleanup then
+            FDiags.AddError(FFileName, AStmt.Line, AStmt.Col, 'CORO014',
+              'Break/Continue is not allowed inside a finally or except cleanup block.')
+          else if ALoopDepth <= 0 then
+            FDiags.AddError(FFileName, AStmt.Line, AStmt.Col, 'CORO013',
+              'Break/Continue is only allowed inside a loop.');
+        end
+        else if IsExitStmt(AStmt) then
+        begin
+          if AInCleanup then
+            FDiags.AddError(FFileName, AStmt.Line, AStmt.Col, 'CORO014',
+              'Exit is not allowed inside a finally or except cleanup block.')
+          else if (AStmt.Expr.Kind = ekCall) and (Length(AStmt.Expr.Args) > 0) then
+            FDiags.AddError(FFileName, AStmt.Line, AStmt.Col, 'CORO014',
+              'Exit with a return value is not supported in procedure coroutines.');
+        end;
+        ValidateExpr(AStmt.Expr, AInCleanup, AInTryExcept, True);
+      end;
     skAssign:
       begin
-        ValidateExpr(AStmt.Target, AInCleanup, AInTryExcept, AInUnsupportedFlow, AFlowKind, False);
-        ValidateExpr(AStmt.Expr, AInCleanup, AInTryExcept, AInUnsupportedFlow, AFlowKind, False);
+        ValidateExpr(AStmt.Target, AInCleanup, AInTryExcept, False);
+        ValidateExpr(AStmt.Expr, AInCleanup, AInTryExcept, False);
       end;
     skRaise:
-      ValidateExpr(AStmt.Expr, AInCleanup, AInTryExcept, AInUnsupportedFlow, AFlowKind, False);
+      ValidateExpr(AStmt.Expr, AInCleanup, AInTryExcept, False);
     skIf:
       begin
-        ValidateExpr(AStmt.Expr, AInCleanup, AInTryExcept, AInUnsupportedFlow, AFlowKind, False);
-        ValidateStmt(AStmt.Body, AInCleanup, AInTryExcept, AInUnsupportedFlow, AFlowKind);
-        ValidateStmt(AStmt.ElseBody, AInCleanup, AInTryExcept, AInUnsupportedFlow, AFlowKind);
+        ValidateExpr(AStmt.Expr, AInCleanup, AInTryExcept, False);
+        ValidateStmt(AStmt.Body, AInCleanup, AInTryExcept, ALoopDepth);
+        ValidateStmt(AStmt.ElseBody, AInCleanup, AInTryExcept, ALoopDepth);
       end;
     skWhile:
       begin
-        ValidateExpr(AStmt.Expr, AInCleanup, AInTryExcept, AInUnsupportedFlow, AFlowKind, False);
-        ValidateStmt(AStmt.Body, AInCleanup, AInTryExcept, AInUnsupportedFlow, AFlowKind);
+        ValidateExpr(AStmt.Expr, AInCleanup, AInTryExcept, False);
+        ValidateStmt(AStmt.Body, AInCleanup, AInTryExcept, ALoopDepth + 1);
       end;
     skBlock:
       for I := 0 to Length(AStmt.Stmts) - 1 do
-        ValidateStmt(AStmt.Stmts[I], AInCleanup, AInTryExcept, AInUnsupportedFlow, AFlowKind);
+        ValidateStmt(AStmt.Stmts[I], AInCleanup, AInTryExcept, ALoopDepth);
     skTryFinally:
       begin
         for I := 0 to Length(AStmt.Stmts) - 1 do
-          ValidateStmt(AStmt.Stmts[I], AInCleanup, AInTryExcept, AInUnsupportedFlow, AFlowKind);
+          ValidateStmt(AStmt.Stmts[I], AInCleanup, AInTryExcept, ALoopDepth);
         for I := 0 to Length(AStmt.CleanupStmts) - 1 do
-          ValidateStmt(AStmt.CleanupStmts[I], True, AInTryExcept, AInUnsupportedFlow, AFlowKind);
+          ValidateStmt(AStmt.CleanupStmts[I], True, AInTryExcept, 0);
       end;
     skTryExcept:
       begin
         for I := 0 to Length(AStmt.Stmts) - 1 do
-          ValidateStmt(AStmt.Stmts[I], AInCleanup, True, AInUnsupportedFlow, AFlowKind);
+          ValidateStmt(AStmt.Stmts[I], AInCleanup, True, ALoopDepth);
         for I := 0 to Length(AStmt.CleanupStmts) - 1 do
-          ValidateStmt(AStmt.CleanupStmts[I], True, AInTryExcept, AInUnsupportedFlow, AFlowKind);
+          ValidateStmt(AStmt.CleanupStmts[I], True, AInTryExcept, 0);
       end;
   end;
 end;
@@ -1131,7 +1157,7 @@ begin
     FDiags.AddError(FFileName, ARoutine.NestedProcs[I].Line, ARoutine.NestedProcs[I].Col,
       'CORO001', Format('Nested procedure "%s" is not supported inside a coroutine.',
         [ARoutine.NestedProcs[I].Name]));
-  ValidateStmt(ARoutine.Body, False, False, False, '');
+  ValidateStmt(ARoutine.Body, False, False, 0);
 end;
 
 function TCoroParsedUnit.ParseAndValidate(const AFileName: string; ADefines: TStrings;

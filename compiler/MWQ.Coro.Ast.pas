@@ -154,6 +154,24 @@ function StmtHasAwait(AStmt: TCoroStmt): Boolean;
 /// <summary>Returns True when any statement in AList contains an Await(...) call.</summary>
 function StmtListHasAwait(const AList: TCoroStmtArray): Boolean;
 
+/// <summary>Returns True when AStmt is a Break statement.</summary>
+function IsBreakStmt(AStmt: TCoroStmt): Boolean;
+
+/// <summary>Returns True when AStmt is a Continue statement.</summary>
+function IsContinueStmt(AStmt: TCoroStmt): Boolean;
+
+/// <summary>Returns True when AStmt is an Exit statement.</summary>
+function IsExitStmt(AStmt: TCoroStmt): Boolean;
+
+/// <summary>Returns True when AStmt contains any Exit statement in its subtree.</summary>
+function StmtHasExit(AStmt: TCoroStmt): Boolean;
+
+/// <summary>Returns True when AStmt contains Break or Continue targeting an enclosing loop.</summary>
+function StmtHasUnboundLoopTransfer(AStmt: TCoroStmt): Boolean;
+
+/// <summary>Returns True when AStmt must be lowered to states rather than emitted inline.</summary>
+function StmtNeedsLowering(AStmt: TCoroStmt; AInLoweredLoop: Boolean): Boolean;
+
 /// <summary>Renders AExpr to Pascal source text, optionally rewriting lifted field names.</summary>
 function RenderExpr(AExpr: TCoroExpr; const AFieldPrefix: string;
   const ALiftedNames: array of string): string;
@@ -292,6 +310,102 @@ begin
       Exit(True);
 end;
 
+function IsBreakStmt(AStmt: TCoroStmt): Boolean;
+begin
+  Result := (AStmt <> nil) and
+    (AStmt.Kind = skSimple) and
+    (AStmt.Expr <> nil) and
+    (AStmt.Expr.Kind = ekIdent) and
+    SameText(AStmt.Expr.Text, 'Break');
+end;
+
+function IsContinueStmt(AStmt: TCoroStmt): Boolean;
+begin
+  Result := (AStmt <> nil) and
+    (AStmt.Kind = skSimple) and
+    (AStmt.Expr <> nil) and
+    (AStmt.Expr.Kind = ekIdent) and
+    SameText(AStmt.Expr.Text, 'Continue');
+end;
+
+function IsExitStmt(AStmt: TCoroStmt): Boolean;
+begin
+  Result := (AStmt <> nil) and
+    (AStmt.Kind = skSimple) and
+    (AStmt.Expr <> nil) and
+    (((AStmt.Expr.Kind = ekIdent) and SameText(AStmt.Expr.Text, 'Exit')) or
+     ((AStmt.Expr.Kind = ekCall) and (AStmt.Expr.Left <> nil) and
+      (AStmt.Expr.Left.Kind = ekIdent) and SameText(AStmt.Expr.Left.Text, 'Exit')));
+end;
+
+function StmtListHasExit(const AList: TCoroStmtArray): Boolean;
+var
+  I: Integer;
+begin
+  for I := 0 to Length(AList) - 1 do
+    if StmtHasExit(AList[I]) then
+      Exit(True);
+  Result := False;
+end;
+
+function StmtHasExit(AStmt: TCoroStmt): Boolean;
+var
+  I: Integer;
+begin
+  Result := False;
+  if AStmt = nil then
+    Exit;
+  if IsExitStmt(AStmt) then
+    Exit(True);
+  if StmtHasExit(AStmt.Body) or StmtHasExit(AStmt.ElseBody) then
+    Exit(True);
+  if StmtListHasExit(AStmt.Stmts) or StmtListHasExit(AStmt.CleanupStmts) then
+    Exit(True);
+  for I := 0 to Length(AStmt.CaseArms) - 1 do
+    if StmtHasExit(AStmt.CaseArms[I].Body) then
+      Exit(True);
+end;
+
+function StmtListHasUnboundLoopTransfer(const AList: TCoroStmtArray): Boolean;
+var
+  I: Integer;
+begin
+  for I := 0 to Length(AList) - 1 do
+    if StmtHasUnboundLoopTransfer(AList[I]) then
+      Exit(True);
+  Result := False;
+end;
+
+function StmtHasUnboundLoopTransfer(AStmt: TCoroStmt): Boolean;
+var
+  I: Integer;
+begin
+  Result := False;
+  if AStmt = nil then
+    Exit;
+  if IsBreakStmt(AStmt) or IsContinueStmt(AStmt) then
+    Exit(True);
+  // Inner loops bind their own Break/Continue statements.
+  if AStmt.Kind in [skWhile, skFor, skForIn, skRepeat] then
+    Exit(False);
+  if StmtHasUnboundLoopTransfer(AStmt.Body) or StmtHasUnboundLoopTransfer(AStmt.ElseBody) then
+    Exit(True);
+  if StmtListHasUnboundLoopTransfer(AStmt.Stmts) or
+     StmtListHasUnboundLoopTransfer(AStmt.CleanupStmts) then
+    Exit(True);
+  for I := 0 to Length(AStmt.CaseArms) - 1 do
+    if StmtHasUnboundLoopTransfer(AStmt.CaseArms[I].Body) then
+      Exit(True);
+end;
+
+function StmtNeedsLowering(AStmt: TCoroStmt; AInLoweredLoop: Boolean): Boolean;
+begin
+  if AStmt = nil then
+    Exit(False);
+  Result := StmtHasAwait(AStmt) or StmtHasExit(AStmt) or
+    (AInLoweredLoop and StmtHasUnboundLoopTransfer(AStmt));
+end;
+
 function NeedsParens(AExpr: TCoroExpr): Boolean;
 begin
   Result := (AExpr <> nil) and (AExpr.Kind = ekBinary);
@@ -329,11 +443,16 @@ begin
       begin
         LLeft := RenderExpr(AExpr.Left, AFieldPrefix, ALiftedNames);
         LRight := RenderExpr(AExpr.Right, AFieldPrefix, ALiftedNames);
-        if NeedsParens(AExpr.Left) then
-          LLeft := '(' + LLeft + ')';
-        if NeedsParens(AExpr.Right) then
-          LRight := '(' + LRight + ')';
-        Result := LLeft + ' ' + AExpr.Op + ' ' + LRight;
+        if AExpr.Op = '..' then
+          Result := LLeft + '..' + LRight
+        else
+        begin
+          if NeedsParens(AExpr.Left) then
+            LLeft := '(' + LLeft + ')';
+          if NeedsParens(AExpr.Right) then
+            LRight := '(' + LRight + ')';
+          Result := LLeft + ' ' + AExpr.Op + ' ' + LRight;
+        end;
       end;
     ekMember:
       // Rewrite only the receiver expression; preserve the member identifier verbatim.

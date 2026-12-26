@@ -52,6 +52,17 @@ type
     Stmts: TCoroStmtArray;
   end;
 
+  TForEndField = record
+    FieldName: string;
+    TypeText: string;
+  end;
+
+  TLoopCtx = record
+    BreakBlock: Integer;
+    ContinueBlock: Integer;
+    CleanupDepthAtEntry: Integer;
+  end;
+
   /// <summary>Collects output lines and optional SourceMap entries.</summary>
   TCoroWriter = class
   private
@@ -74,11 +85,23 @@ type
   TRoutineLowerer = class
   private
     FRoutine: TCoroRoutineAst;
+    FFileName: string;
+    FDiags: TCoroDiagList;
     FLiftedNames: array of string;
     FSchedExpr: string;
     FBlocks: array of TStateBlock;
     FCleanups: array of TCleanupInfo;
+    FForEnds: array of TForEndField;
+    FLoopStack: array of TLoopCtx;
+    FActiveCleanups: array of Integer;
     procedure BuildLiftedNames(ADiags: TCoroDiagList; const AFileName: string);
+    function LookupVarType(const AName: string): string;
+    function AllocForEndField(const AVarName: string; ALine, ACol: Integer): string;
+    procedure PushLoop(ABreakBlock, AContinueBlock: Integer);
+    procedure PopLoop;
+    procedure PushActiveCleanup(ACleanupIdx: Integer);
+    procedure PopActiveCleanup;
+    procedure EmitUnwindCleanups(ABlockId, AFromDepth: Integer);
     function NewBlock: Integer;
     procedure AppendLine(ABlockId: Integer; const AText: string;
       ASrcLine, ASrcCol: Integer; AHasSrc: Boolean);
@@ -195,6 +218,81 @@ begin
   end;
 end;
 
+function TRoutineLowerer.LookupVarType(const AName: string): string;
+var
+  I: Integer;
+begin
+  for I := 0 to Length(FRoutine.Locals) - 1 do
+    if SameText(FRoutine.Locals[I].Name, AName) then
+      Exit(FRoutine.Locals[I].TypeText);
+  for I := 0 to Length(FRoutine.Params) - 1 do
+    if SameText(FRoutine.Params[I].Name, AName) then
+      Exit(FRoutine.Params[I].TypeText);
+  Result := '';
+end;
+
+function TRoutineLowerer.AllocForEndField(const AVarName: string; ALine, ACol: Integer): string;
+var
+  LType: string;
+  LN: Integer;
+begin
+  LType := LookupVarType(AVarName);
+  if LType = '' then
+  begin
+    FDiags.AddError(FFileName, ALine, ACol, 'CORO012',
+      Format('Cannot resolve loop variable "%s" type for for-loop lowering.', [AVarName]));
+    LType := 'Integer';
+  end;
+  LN := Length(FForEnds);
+  SetLength(FForEnds, LN + 1);
+  Result := Format('_ForEnd_%d', [LN]);
+  FForEnds[LN].FieldName := Result;
+  FForEnds[LN].TypeText := LType;
+end;
+
+procedure TRoutineLowerer.PushLoop(ABreakBlock, AContinueBlock: Integer);
+var
+  LN: Integer;
+begin
+  LN := Length(FLoopStack);
+  SetLength(FLoopStack, LN + 1);
+  FLoopStack[LN].BreakBlock := ABreakBlock;
+  FLoopStack[LN].ContinueBlock := AContinueBlock;
+  FLoopStack[LN].CleanupDepthAtEntry := Length(FActiveCleanups);
+end;
+
+procedure TRoutineLowerer.PopLoop;
+begin
+  if Length(FLoopStack) > 0 then
+    SetLength(FLoopStack, Length(FLoopStack) - 1);
+end;
+
+procedure TRoutineLowerer.PushActiveCleanup(ACleanupIdx: Integer);
+var
+  LN: Integer;
+begin
+  LN := Length(FActiveCleanups);
+  SetLength(FActiveCleanups, LN + 1);
+  FActiveCleanups[LN] := ACleanupIdx;
+end;
+
+procedure TRoutineLowerer.PopActiveCleanup;
+begin
+  if Length(FActiveCleanups) > 0 then
+    SetLength(FActiveCleanups, Length(FActiveCleanups) - 1);
+end;
+
+procedure TRoutineLowerer.EmitUnwindCleanups(ABlockId, AFromDepth: Integer);
+var
+  I: Integer;
+begin
+  for I := Length(FActiveCleanups) - 1 downto AFromDepth do
+    AppendLine(ABlockId,
+      Format('          RunCleanup_%s_%d(LFrame);',
+        [MakeSafeIdent(FRoutine.Name), FActiveCleanups[I]]),
+      0, 0, False);
+end;
+
 function TRoutineLowerer.NewBlock: Integer;
 begin
   Result := Length(FBlocks);
@@ -221,7 +319,7 @@ end;
 procedure TRoutineLowerer.EmitInlineStmt(ABlockId: Integer; AStmt: TCoroStmt;
   const AIndent: string);
 var
-  I: Integer;
+  I, J: Integer;
   LText: string;
 begin
   if AStmt = nil then
@@ -280,6 +378,56 @@ begin
         EmitInlineStmt(ABlockId, AStmt.Body, AIndent + '  ');
         AppendLine(ABlockId, AIndent + 'end;', 0, 0, False);
       end;
+    skFor:
+      begin
+        if AStmt.ForDown then
+          LText := 'downto'
+        else
+          LText := 'to';
+        AppendLine(ABlockId,
+          AIndent + 'for LFrame^.' + AStmt.ForVar + ' := ' +
+            RenderExpr(AStmt.ForStart, 'LFrame^.', FLiftedNames) + ' ' + LText + ' ' +
+            RenderExpr(AStmt.ForEnd, 'LFrame^.', FLiftedNames) + ' do',
+          AStmt.Line, AStmt.Col, True);
+        AppendLine(ABlockId, AIndent + 'begin', 0, 0, False);
+        EmitInlineStmt(ABlockId, AStmt.Body, AIndent + '  ');
+        AppendLine(ABlockId, AIndent + 'end;', 0, 0, False);
+      end;
+    skRepeat:
+      begin
+        AppendLine(ABlockId, AIndent + 'repeat', AStmt.Line, AStmt.Col, True);
+        for I := 0 to Length(AStmt.Stmts) - 1 do
+          EmitInlineStmt(ABlockId, AStmt.Stmts[I], AIndent + '  ');
+        AppendLine(ABlockId,
+          AIndent + 'until ' + RenderExpr(AStmt.Expr, 'LFrame^.', FLiftedNames) + ';',
+          AStmt.Line, AStmt.Col, False);
+      end;
+    skCase:
+      begin
+        AppendLine(ABlockId,
+          AIndent + 'case ' + RenderExpr(AStmt.Expr, 'LFrame^.', FLiftedNames) + ' of',
+          AStmt.Line, AStmt.Col, True);
+        for I := 0 to Length(AStmt.CaseArms) - 1 do
+        begin
+          LText := '';
+          for J := 0 to Length(AStmt.CaseArms[I].Labels) - 1 do
+          begin
+            if J > 0 then
+              LText := LText + ', ';
+            LText := LText + RenderExpr(AStmt.CaseArms[I].Labels[J], 'LFrame^.', FLiftedNames);
+          end;
+          AppendLine(ABlockId, AIndent + '  ' + LText + ':', 0, 0, False);
+          AppendLine(ABlockId, AIndent + '  begin', 0, 0, False);
+          EmitInlineStmt(ABlockId, AStmt.CaseArms[I].Body, AIndent + '    ');
+          AppendLine(ABlockId, AIndent + '  end;', 0, 0, False);
+        end;
+        if AStmt.ElseBody <> nil then
+        begin
+          AppendLine(ABlockId, AIndent + 'else', 0, 0, False);
+          EmitInlineStmt(ABlockId, AStmt.ElseBody, AIndent + '  ');
+        end;
+        AppendLine(ABlockId, AIndent + 'end;', 0, 0, False);
+      end;
     skTryFinally:
       begin
         AppendLine(ABlockId, AIndent + 'try', AStmt.Line, AStmt.Col, True);
@@ -322,15 +470,17 @@ end;
 procedure TRoutineLowerer.LowerStmt(AStmt: TCoroStmt; var ACurBlock: Integer;
   AExitBlock: Integer);
 var
-  LResumeBlock, LCondBlock, LBodyBlock, LAfterBlock: Integer;
+  LResumeBlock, LCondBlock, LBodyBlock, LAfterBlock, LStepBlock: Integer;
   LThenBlock, LElseBlock, LJoinBlock: Integer;
-  LCleanupIdx, LTryBodyBlock: Integer;
-  LFutText: string;
+  LCleanupIdx, LTryBodyBlock, I, J: Integer;
+  LArmBlocks: array of Integer;
+  LFutText, LEndField, LVarExpr, LLabelList: string;
+  LLoop: TLoopCtx;
 begin
   if (AStmt = nil) or (AStmt.Kind = skEmpty) then
     Exit;
 
-  if not StmtHasAwait(AStmt) then
+  if not StmtNeedsLowering(AStmt, Length(FLoopStack) > 0) then
   begin
     EmitInlineStmt(ACurBlock, AStmt, '          ');
     Exit;
@@ -365,6 +515,31 @@ begin
           Format('          ClearActiveSub_%s(LFrame);', [MakeSafeIdent(FRoutine.Name)]),
           AStmt.Line, AStmt.Col, False);
         ACurBlock := LResumeBlock;
+      end
+      else if IsBreakStmt(AStmt) then
+      begin
+        LLoop := FLoopStack[High(FLoopStack)];
+        EmitUnwindCleanups(ACurBlock, LLoop.CleanupDepthAtEntry);
+        AppendLine(ACurBlock,
+          Format('          LFrame^.State := %d;', [LLoop.BreakBlock]),
+          AStmt.Line, AStmt.Col, True);
+        FBlocks[ACurBlock].Terminated := True;
+      end
+      else if IsContinueStmt(AStmt) then
+      begin
+        LLoop := FLoopStack[High(FLoopStack)];
+        EmitUnwindCleanups(ACurBlock, LLoop.CleanupDepthAtEntry);
+        AppendLine(ACurBlock,
+          Format('          LFrame^.State := %d;', [LLoop.ContinueBlock]),
+          AStmt.Line, AStmt.Col, True);
+        FBlocks[ACurBlock].Terminated := True;
+      end
+      else if IsExitStmt(AStmt) then
+      begin
+        EmitUnwindCleanups(ACurBlock, 0);
+        AppendLine(ACurBlock, '          LFrame^.State := -1;', AStmt.Line, AStmt.Col, True);
+        AppendLine(ACurBlock, '          Exit(crCompleted);', 0, 0, False);
+        FBlocks[ACurBlock].Terminated := True;
       end;
 
     skIf:
@@ -408,6 +583,65 @@ begin
         ACurBlock := LJoinBlock;
       end;
 
+    skCase:
+      begin
+        SetLength(LArmBlocks, Length(AStmt.CaseArms));
+        for I := 0 to Length(AStmt.CaseArms) - 1 do
+          LArmBlocks[I] := NewBlock;
+        LJoinBlock := NewBlock;
+        if AStmt.ElseBody <> nil then
+          LElseBlock := NewBlock
+        else
+          LElseBlock := LJoinBlock;
+
+        AppendLine(ACurBlock,
+          Format('          case %s of', [RenderExpr(AStmt.Expr, 'LFrame^.', FLiftedNames)]),
+          AStmt.Line, AStmt.Col, True);
+        for I := 0 to Length(AStmt.CaseArms) - 1 do
+        begin
+          LLabelList := '';
+          for J := 0 to Length(AStmt.CaseArms[I].Labels) - 1 do
+          begin
+            if J > 0 then
+              LLabelList := LLabelList + ', ';
+            LLabelList := LLabelList +
+              RenderExpr(AStmt.CaseArms[I].Labels[J], 'LFrame^.', FLiftedNames);
+          end;
+          AppendLine(ACurBlock,
+            Format('            %s: LFrame^.State := %d;', [LLabelList, LArmBlocks[I]]),
+            0, 0, False);
+        end;
+        AppendLine(ACurBlock, '          else', 0, 0, False);
+        AppendLine(ACurBlock,
+          Format('            LFrame^.State := %d;', [LElseBlock]), 0, 0, False);
+        AppendLine(ACurBlock, '          end;', 0, 0, False);
+        FBlocks[ACurBlock].Terminated := True;
+
+        for I := 0 to Length(AStmt.CaseArms) - 1 do
+        begin
+          ACurBlock := LArmBlocks[I];
+          LowerStmt(AStmt.CaseArms[I].Body, ACurBlock, LJoinBlock);
+          if not FBlocks[ACurBlock].Terminated then
+          begin
+            AppendLine(ACurBlock, Format('          LFrame^.State := %d;', [LJoinBlock]), 0, 0, False);
+            FBlocks[ACurBlock].Terminated := True;
+          end;
+        end;
+
+        if AStmt.ElseBody <> nil then
+        begin
+          ACurBlock := LElseBlock;
+          LowerStmt(AStmt.ElseBody, ACurBlock, LJoinBlock);
+          if not FBlocks[ACurBlock].Terminated then
+          begin
+            AppendLine(ACurBlock, Format('          LFrame^.State := %d;', [LJoinBlock]), 0, 0, False);
+            FBlocks[ACurBlock].Terminated := True;
+          end;
+        end;
+
+        ACurBlock := LJoinBlock;
+      end;
+
     skWhile:
       begin
         LCondBlock := NewBlock;
@@ -427,12 +661,110 @@ begin
           Format('            LFrame^.State := %d;', [LAfterBlock]), 0, 0, False);
         FBlocks[LCondBlock].Terminated := True;
 
-        ACurBlock := LBodyBlock;
-        LowerStmt(AStmt.Body, ACurBlock, LCondBlock);
-        if not FBlocks[ACurBlock].Terminated then
+        PushLoop(LAfterBlock, LCondBlock);
+        try
+          ACurBlock := LBodyBlock;
+          LowerStmt(AStmt.Body, ACurBlock, LCondBlock);
+          if not FBlocks[ACurBlock].Terminated then
+          begin
+            AppendLine(ACurBlock, Format('          LFrame^.State := %d;', [LCondBlock]), 0, 0, False);
+            FBlocks[ACurBlock].Terminated := True;
+          end;
+        finally
+          PopLoop;
+        end;
+
+        ACurBlock := LAfterBlock;
+      end;
+
+    skFor:
+      begin
+        LEndField := AllocForEndField(AStmt.ForVar, AStmt.Line, AStmt.Col);
+        LVarExpr := 'LFrame^.' + AStmt.ForVar;
+        LBodyBlock := NewBlock;
+        LStepBlock := NewBlock;
+        LAfterBlock := NewBlock;
+
+        AppendLine(ACurBlock,
+          Format('          %s := %s;', [LVarExpr, RenderExpr(AStmt.ForStart, 'LFrame^.', FLiftedNames)]),
+          AStmt.Line, AStmt.Col, True);
+        AppendLine(ACurBlock,
+          Format('          LFrame^.%s := %s;', [LEndField, RenderExpr(AStmt.ForEnd, 'LFrame^.', FLiftedNames)]),
+          AStmt.Line, AStmt.Col, False);
+        if AStmt.ForDown then
+          AppendLine(ACurBlock, Format('          if %s >= LFrame^.%s then', [LVarExpr, LEndField]), 0, 0, False)
+        else
+          AppendLine(ACurBlock, Format('          if %s <= LFrame^.%s then', [LVarExpr, LEndField]), 0, 0, False);
+        AppendLine(ACurBlock, Format('            LFrame^.State := %d', [LBodyBlock]), 0, 0, False);
+        AppendLine(ACurBlock, '          else', 0, 0, False);
+        AppendLine(ACurBlock, Format('            LFrame^.State := %d;', [LAfterBlock]), 0, 0, False);
+        FBlocks[ACurBlock].Terminated := True;
+
+        // Overflow-safe ordinal step: check bound strictly before Inc/Dec.
+        if AStmt.ForDown then
         begin
-          AppendLine(ACurBlock, Format('          LFrame^.State := %d;', [LCondBlock]), 0, 0, False);
-          FBlocks[ACurBlock].Terminated := True;
+          AppendLine(LStepBlock, Format('          if %s > LFrame^.%s then', [LVarExpr, LEndField]), 0, 0, False);
+          AppendLine(LStepBlock, '          begin', 0, 0, False);
+          AppendLine(LStepBlock, Format('            Dec(%s);', [LVarExpr]), 0, 0, False);
+        end
+        else
+        begin
+          AppendLine(LStepBlock, Format('          if %s < LFrame^.%s then', [LVarExpr, LEndField]), 0, 0, False);
+          AppendLine(LStepBlock, '          begin', 0, 0, False);
+          AppendLine(LStepBlock, Format('            Inc(%s);', [LVarExpr]), 0, 0, False);
+        end;
+        AppendLine(LStepBlock, Format('            LFrame^.State := %d;', [LBodyBlock]), 0, 0, False);
+        AppendLine(LStepBlock, '          end', 0, 0, False);
+        AppendLine(LStepBlock, '          else', 0, 0, False);
+        AppendLine(LStepBlock, Format('            LFrame^.State := %d;', [LAfterBlock]), 0, 0, False);
+        FBlocks[LStepBlock].Terminated := True;
+
+        PushLoop(LAfterBlock, LStepBlock);
+        try
+          ACurBlock := LBodyBlock;
+          LowerStmt(AStmt.Body, ACurBlock, LStepBlock);
+          if not FBlocks[ACurBlock].Terminated then
+          begin
+            AppendLine(ACurBlock, Format('          LFrame^.State := %d;', [LStepBlock]), 0, 0, False);
+            FBlocks[ACurBlock].Terminated := True;
+          end;
+        finally
+          PopLoop;
+        end;
+
+        ACurBlock := LAfterBlock;
+      end;
+
+    skRepeat:
+      begin
+        LBodyBlock := NewBlock;
+        LCondBlock := NewBlock;
+        LAfterBlock := NewBlock;
+
+        AppendLine(ACurBlock, Format('          LFrame^.State := %d;', [LBodyBlock]), 0, 0, False);
+        FBlocks[ACurBlock].Terminated := True;
+
+        AppendLine(LCondBlock,
+          Format('          if %s then', [RenderExpr(AStmt.Expr, 'LFrame^.', FLiftedNames)]),
+          AStmt.Line, AStmt.Col, True);
+        AppendLine(LCondBlock,
+          Format('            LFrame^.State := %d', [LAfterBlock]), 0, 0, False);
+        AppendLine(LCondBlock, '          else', 0, 0, False);
+        AppendLine(LCondBlock,
+          Format('            LFrame^.State := %d;', [LBodyBlock]), 0, 0, False);
+        FBlocks[LCondBlock].Terminated := True;
+
+        PushLoop(LAfterBlock, LCondBlock);
+        try
+          ACurBlock := LBodyBlock;
+          LowerStmtList(AStmt.Stmts, ACurBlock, LCondBlock);
+          if not FBlocks[ACurBlock].Terminated then
+          begin
+            AppendLine(ACurBlock, Format('          LFrame^.State := %d;', [LCondBlock]), 0, 0, False);
+            FBlocks[ACurBlock].Terminated := True;
+          end;
+        finally
+          PopLoop;
         end;
 
         ACurBlock := LAfterBlock;
@@ -447,6 +779,10 @@ begin
         FCleanups[LCleanupIdx].SrcCol := AStmt.Col;
         FCleanups[LCleanupIdx].Stmts := AStmt.CleanupStmts;
 
+        // Reset CleanupDone so try..finally inside a loop runs cleanly on every iteration.
+        AppendLine(ACurBlock,
+          Format('          LFrame^.CleanupDone[%d] := False;', [LCleanupIdx]),
+          AStmt.Line, AStmt.Col, False);
         AppendLine(ACurBlock,
           Format('          LFrame^.CleanupActive[%d] := True;', [LCleanupIdx]),
           AStmt.Line, AStmt.Col, True);
@@ -456,13 +792,18 @@ begin
           Format('          LFrame^.State := %d;', [LTryBodyBlock]), 0, 0, False);
         FBlocks[ACurBlock].Terminated := True;
 
-        ACurBlock := LTryBodyBlock;
-        LowerStmtList(AStmt.Stmts, ACurBlock, LAfterBlock);
-        if not FBlocks[ACurBlock].Terminated then
-        begin
-          AppendLine(ACurBlock,
-            Format('          LFrame^.State := %d;', [LAfterBlock]), 0, 0, False);
-          FBlocks[ACurBlock].Terminated := True;
+        PushActiveCleanup(LCleanupIdx);
+        try
+          ACurBlock := LTryBodyBlock;
+          LowerStmtList(AStmt.Stmts, ACurBlock, LAfterBlock);
+          if not FBlocks[ACurBlock].Terminated then
+          begin
+            AppendLine(ACurBlock,
+              Format('          LFrame^.State := %d;', [LAfterBlock]), 0, 0, False);
+            FBlocks[ACurBlock].Terminated := True;
+          end;
+        finally
+          PopActiveCleanup;
         end;
 
         AppendLine(LAfterBlock,
@@ -500,6 +841,8 @@ begin
     AWriter.AddRaw(Format('    %s: %s;', [FRoutine.Params[I].Name, FRoutine.Params[I].TypeText]));
   for I := 0 to Length(FRoutine.Locals) - 1 do
     AWriter.AddRaw(Format('    %s: %s;', [FRoutine.Locals[I].Name, FRoutine.Locals[I].TypeText]));
+  for I := 0 to Length(FForEnds) - 1 do
+    AWriter.AddRaw(Format('    %s: %s;', [FForEnds[I].FieldName, FForEnds[I].TypeText]));
   AWriter.AddRaw('    ActiveFuture: TCoroFuture;');
   AWriter.AddRaw('    ActiveSubId: TCoroSubId;');
   if Length(FCleanups) > 0 then
@@ -686,13 +1029,20 @@ function TRoutineLowerer.LowerAndEmit(AWriter: TCoroWriter; const AFileName: str
 var
   LCurBlock: Integer;
 begin
+  FFileName := AFileName;
+  FDiags := ADiags;
   BuildLiftedNames(ADiags, AFileName);
   if ADiags.ErrorCount > 0 then
     Exit(False);
   FBlocks := nil;
   FCleanups := nil;
+  FForEnds := nil;
+  FLoopStack := nil;
+  FActiveCleanups := nil;
   LCurBlock := NewBlock;
   LowerStmt(FRoutine.Body, LCurBlock, -1);
+  if ADiags.ErrorCount > 0 then
+    Exit(False);
   if not FBlocks[LCurBlock].Terminated then
   begin
     AppendLine(LCurBlock, '          LFrame^.State := -1;', 0, 0, False);
