@@ -41,6 +41,9 @@ type
   /// <summary>Identifies a scheduled timer entry inside one timer heap.</summary>
   TCoroTimerId = UInt64;
 
+  /// <summary>Pointer to an immutable error snapshot.</summary>
+  PCoroErrorSnapshot = ^TCoroErrorSnapshot;
+
   /// <summary>Immutable error details copied before leaving an exception handler.</summary>
   TCoroErrorSnapshot = record
     /// <summary>Application or runtime error code.</summary>

@@ -37,6 +37,8 @@
 
 - 在调度、唤醒、定时和协程帧热路径上尽量减少运行时堆内存分配。
 - 优先采用环形缓存队列、预分配槽位数组或定长分块对象内存池（`TCoroBlockPool`），以及函数栈上的值记录（`TCoroHandle`、`TCoroWaitToken`、`TCoroContext`、`TCoroTimerEntry`、`TCoroInboxEvent`、`TCoroErrorSnapshot`）。
+- 充分利用类型化指针与只读指针访问（例如 `PCoroContext`、`PCoroWaitBranch`、`TCoroFuture.PeekError`）减少结构体与字符串复制，提高内存复用率；必须明确指针生命周期，禁止长期持有可能搬迁数组的内部元素指针。
+- 有界扇出操作（如 `TCoroEvent.Signal`、`WaitAll`/`WaitAny` 清理）优先使用小型栈上缓冲数组，仅超出栈上限时才回退到堆分配。
 - 对启动时已知容量上限的结构提供 `Reserve` 预留入口，确保稳态运行不触发扩容分配。
 - 将对象块归还空闲链表前须先对托管字段执行 `Finalize`，且内存池扩容时必须保持既有块地址稳定。
 

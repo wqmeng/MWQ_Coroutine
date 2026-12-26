@@ -37,6 +37,8 @@ Start the next step only after verification, commit, and push succeed. If any of
 
 - Minimize runtime heap allocations on scheduling, wake, timer, and frame paths.
 - Prefer ring-buffer queues, pre-allocated slot arrays or fixed-block slab pools (`TCoroBlockPool`), and stack-allocated value records (`TCoroHandle`, `TCoroWaitToken`, `TCoroContext`, `TCoroTimerEntry`, `TCoroInboxEvent`, `TCoroErrorSnapshot`).
+- Use typed pointers and read-only pointer accessors (such as `PCoroContext`, `PCoroWaitBranch`, and `TCoroFuture.PeekError`) to avoid copying structs or strings across internal boundaries. Always keep pointer lifetimes explicit and never hold pointers into arrays that may relocate.
+- Use small stack scratch arrays for bounded fan-out operations (for example `TCoroEvent.Signal` and `WaitAll`/`WaitAny` cleanup), falling back to the heap only when counts exceed the stack limit.
 - Provide `Reserve` entry points where capacities are known at startup so steady-state execution does not reallocate.
 - Finalize managed fields inside pooled blocks before returning them to a free-list, and keep block addresses stable across pool growth.
 

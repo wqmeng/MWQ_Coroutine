@@ -2,7 +2,7 @@
 
 [Chinese supplement](MWQ_COROUTINE_IMPLEMENTATION_PLAN_CN.md)
 
-> **Status** M1 is complete on DCC32 37.0, DCC64 37.0, and FPC 3.2.2 Win32 (`26/26` shared tests passing, warning-free, FPC HeapTrc 0 unfreed blocks), including `TCoroBlockPool` and `Reserve` pre-allocation APIs. Next: M2 (`Event`, `Future`, `Cancel`) using pooled/pre-allocated storage. Section 10.1 reports results from standalone probes.
+> **Status** M1 and M2 core (`Types`, `Core`, `Clock`, `Timer`, `Inbox`, `Scheduler`, `Pool`, `Event`, `Future`, `Cancel`) are complete on DCC32 37.0, DCC64 37.0, and FPC 3.2.2 Win32 (`34/34` shared tests passing, warning-free, FPC HeapTrc 0 unfreed blocks). Next: M3 (fake-executor cross-thread posting, shutdown, `Stats`, and optional Delphi `MWQ.ThreadPool` adapter). Section 10.1 reports results from standalone probes.
 >
 > **Maintenance** Since 2026-12-26, this English document has been the authoritative record of development progress, acceptance results, and plan revisions in this repository. Keep the Chinese supplement in sync. The original TradeHub plan is archived. Commit `8c4eea1` preserves the full text as imported.
 
@@ -249,10 +249,10 @@ Start with a non-generic `TCoroFuture` in the core. It carries a terminal state,
 | `Cancel` | For waiting tasks, unsubscribe and schedule cancellation cleanup. For running tasks, set a request flag and handle it at a safe point. By default, cascade only to explicitly owned children. Use `CancelByHandle` to validate `Generation`. Never access a child frame pointer directly. |
 | `Failed` | In the worker's exception handler, copy the error code, type, message, and any available stack trace. Pass an immutable error snapshot between threads. Do not retain the exception object after leaving the `except` block. |
 
-- [ ] **Test registration races first.** Cover completion before, during, and after registration. Verify that no notification can be lost between checking for completion and registering the waiter.
-- [ ] **Test terminal-state races.** Enumerate all six delivery orders of completion, timeout, and cancellation for the same wait. Assert one winner, one resumption or cancellation cleanup, removal of all subscriptions, and exactly one release per late payload.
-- [ ] **Verify ownership.** Cover an early parent exit, two callers sharing a Future, a child frame reclaimed first, and a later failure of another `WaitAny` branch. No references should remain after the last reader exits.
-- [ ] **Check stack depth.** Chain many immediately completing child tasks and record resume call depth. Drive the chain iteratively through the ready queue. Never call the parent recursively on child completion.
+- [x] **Test registration races first.** Cover completion before, during, and after registration. Verify that no notification can be lost between checking for completion and registering the waiter. *(Verified on 2026-12-26: `TCoroEvent.Subscribe` latches completion under lock and `TCoroWaitAll`/`TCoroWaitAny` guard `FStarting` during subscription; `Future_SettleOnce_ReleasesLatePayloadAndNotifiesLateSubscriber` and `WaitAll`/`WaitAny` tests passed on all three targets.)*
+- [x] **Test terminal-state races.** Enumerate all six delivery orders of completion, timeout, and cancellation for the same wait. Assert one winner, one resumption or cancellation cleanup, removal of all subscriptions, and exactly one release per late payload. *(Verified on 2026-12-26: `Wait_SixDeliveryOrders_PickSingleWinner` passed all 6 permutations on DCC32/DCC64/FPC 3.2.2 Win32.)*
+- [x] **Verify ownership.** Cover an early parent exit, two callers sharing a Future, a child frame reclaimed first, and a later failure of another `WaitAny` branch. No references should remain after the last reader exits. *(Verified on 2026-12-26: `Future_SharedOwnership_SurvivesEarlyParentAndChildExit` and `WaitAny_UnsubscribesLosers_AndIgnoresLateFailure` passed with 0 unfreed blocks on FPC HeapTrc.)*
+- [x] **Check stack depth.** Chain many immediately completing child tasks and record resume call depth. Drive the chain iteratively through the ready queue. Never call the parent recursively on child completion. *(Verified on 2026-12-26: `Chain_ImmediateCompletions_KeepsFlatStackDepth` ran 2,000 chained completions with max depth 1 on all three targets.)*
 - [ ] **Account for external side effects.** A file write, database commit, or order may still succeed after a wait times out or is cancelled. Retain the request ID and have the originating application module verify the actual outcome. Never automatically retry an operation with side effects until its outcome is known.
 
 ## 6. M3 — Verify cross-thread posting, shutdown, and the optional MWQ.ThreadPool adapter
