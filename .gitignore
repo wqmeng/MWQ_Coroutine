@@ -1,0 +1,38 @@
+# Delphi and Free Pascal compiler outputs
+*.dcu
+*.dcp
+*.bpl
+*.hpp
+*.ppu
+*.o
+*.or
+*.a
+*.exe
+*.dll
+*.so
+*.dylib
+*.map
+*.tds
+*.dbg
+*.compiled
+
+# IDE session state and backups
+*.dproj.local
+*.groupproj.local
+*.projdata
+*.identcache
+*.dsk
+*.stat
+*.lps
+*.~*
+*~
+__history/
+__recovery/
+
+# Build directories
+Win32/
+Win64/
+Debug/
+Release/
+build/
+dist/
