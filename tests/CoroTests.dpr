@@ -18,7 +18,8 @@ uses
   Test.Coro.Timer,
   Test.Coro.Scheduler,
   Test.Coro.Pool,
-  Test.Coro.Wait;
+  Test.Coro.Wait,
+  Test.Coro.M3;
 
 procedure Runner_FailingCheck_ReportsFailure;
 begin
@@ -50,6 +51,7 @@ begin
     RunSchedulerTests;
     RunPoolTests;
     RunWaitTests;
+    RunM3Tests;
   end;
   FinishTests;
 end.

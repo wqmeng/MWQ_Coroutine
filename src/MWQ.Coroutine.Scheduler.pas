@@ -12,7 +12,8 @@ uses
   MWQ.Coroutine.Core,
   MWQ.Coroutine.Clock,
   MWQ.Coroutine.Timer,
-  MWQ.Coroutine.Inbox;
+  MWQ.Coroutine.Inbox,
+  MWQ.Coroutine.Stats;
 
 type
   /// <summary>Invoked when a registered wait ends by wake, timeout, cancel, or exception.</summary>
@@ -196,6 +197,9 @@ type
     /// real-time timer when otherwise idle; -1 when completely idle with no real-time timer.
     /// </returns>
     function Poll(AMaxSteps: Integer = 64; AMaxBudgetMs: Integer = 0): Integer;
+    /// <summary>Fills a caller-owned statistics snapshot without heap allocation.</summary>
+    /// <param name="AStats">Snapshot record receiving current scheduler counters.</param>
+    procedure GetStats(out AStats: TCoroStatsSnapshot);
     /// <summary>Underlying inbox queue (for diagnostics and shutdown control).</summary>
     property Inbox: TCoroInbox read FInbox;
     /// <summary>Number of live non-terminal frames.</summary>
@@ -1079,6 +1083,21 @@ end;
 function TCoroScheduler.GetWakePending: Boolean;
 begin
   Result := AtomicCompareExchangeInt(FWakePending, 0, 0) <> 0;
+end;
+
+procedure TCoroScheduler.GetStats(out AStats: TCoroStatsSnapshot);
+begin
+  ClearStatsSnapshot(AStats);
+  AStats.ActiveFrames := FActiveCount;
+  AStats.ReadyCount := FReadyCount;
+  AStats.InboxPendingCount := FInbox.Count;
+  AStats.RealTimerCount := FRealTimers.Count;
+  AStats.SimTimerCount := FSimTimers.Count;
+  AStats.StepsExecuted := FStepsExecutedCount;
+  AStats.InboxProcessed := FInboxProcessedCount;
+  AStats.TimerFired := FTimerFiredCount;
+  AStats.WakeupSignals := FWakeupSignalsCount;
+  AStats.DispatchReentryBlocked := FDispatchReentryBlocked;
 end;
 
 end.

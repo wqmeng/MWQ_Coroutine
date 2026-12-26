@@ -2,7 +2,7 @@
 
 [英文主文档](MWQ_COROUTINE_IMPLEMENTATION_PLAN.md)
 
-> **当前进度**　M1 与 M2 核心（`Types`、`Core`、`Clock`、`Timer`、`Inbox`、`Scheduler`、`Pool`、`Event`、`Future`、`Cancel`）已在 DCC32 37.0、DCC64 37.0 与 FPC 3.2.2 Win32 全部通过（`34/34` 共同测试零警告通过，FPC HeapTrc 0 泄漏块）。下一步：推进 M3（假执行器跨线程投递、停机、`Stats` 与可选 Delphi `MWQ.ThreadPool` 适配器）。第 10.1 节记录的是独立探针结果。
+> **当前进度**　**重大里程碑已达成（`v1.0.0-runtime-core`）——按计划暂停推进。** 第一阶段跨 Delphi/FPC 纯无栈协程运行库内核（M1、M2 与 M3 核心：`Types`、`Core`、`Clock`、`Timer`、`Pool`、`Inbox`、`Scheduler`、`Event`、`Future`、`Cancel`、`Stats`、`Request`）已在 DCC32 37.0、DCC64 37.0 与 FPC 3.2.2 Win32 全部验收通过（`43/43` 共同测试零警告通过，FPC HeapTrc 0 泄漏块）。下一步（暂停等待启动确认）：接入各类异步场景，完成 Delphi 与 Lazarus/FPC 常用开发库（`MWQ.ThreadPool`、HTTP、SQLite、CrossSocket 等）的功能性对接验收测试并达成对应里程碑后，再进入第二阶段（M6 Pascal 源码转换器）。第 10.1 节记录的是独立探针结果。
 >
 > **维护约定**　自 2026-12-26 起，协程库的开发进度、验收结果与计划修订统一以本仓库的英文主文档为准，本中文补充版同步维护。TradeHub 原计划已归档，迁入时的完整原文见提交 `8c4eea1`。
 
@@ -259,13 +259,13 @@ end;
 
 **改动范围**　Inbox 和 Stats 在核心中实现，先用假执行器运行共同测试。Delphi 的可选集成包括 ThreadPool 适配器和 `tests/delphi/Test.Coro.ThreadPool.pas`。若现有提交接口无法反馈接收情况，在 `MWQ_ThreadPool/src/MWQ.ThreadPool.Common.pas` 增加兼容的可确认提交路径，保留已有调用方式。
 
-- [ ] **先用假执行器制造失败。** 模拟入队拒绝、接收后未启动、任务异常、重复回调、停机清队和停机后迟到完成。每个已创建的 Future 都要进入唯一终态。
-- [ ] **落实接收契约。** 提交前登记请求 ID、等待令牌及完成端点。明确区分已接收、已拒绝和已撤销。提交异常或拒绝时立即撤销登记并终结 Future。已接收但未执行的工作也要有独立的撤销路径（如请求跟踪表 + 任务对象释放兜底），不能只依赖任务体内的 `finally`、全局 `OnTaskFinished`、`Stop(False)` 或 `_CancelByOwner`（后者不遍历 `FQuotaQueues`）。任务析构兜底仅投递轻量完成消息/标记，禁止同步进入 Scheduler 或再次获取线程池锁。
-- [ ] **分开两个结果。** 将任务状态、可选业务载荷和错误快照分别保存。保留已有任务封装对成功的定义，不把脚本返回值直接接到线程池的 `FSuccess`，也不使用 `TThreadPoolMetrics.Completed` 区分成败（失败任务同样递增 `Completed`）。
-- [ ] **维护线程边界与重试归属。** 在所属线程处理消息，释放锁后再执行用户回调及清理。使用命名任务类型并显式限制最大工作线程数，过量工作排队。适配器任务默认 `CanRetry = False`（由协程定时器做退避，不在持键锁的工作线程内 `Sleep` 重试）；对于订单、数据库提交等有副作用的任务，即使交回协程层也须显式声明是否允许重试，未确认结果前禁止自动重试。完成后若需立即提交同 `Kind`/同 `Key` 后续任务，须验证 `DoTaskFinished` 早于 `LeaveKey`/`LeaveKind` 时的并发与配额行为。禁止 `TTask`、逐请求建线程，以及在持键任务中阻塞等候同键子任务。
+- [x] **先用假执行器制造失败。** 模拟入队拒绝、接收后未启动、任务异常、重复回调、停机清队和停机后迟到完成。每个已创建的 Future 都要进入唯一终态。*(2026-12-26 验收：`Executor_EnqueueRejected_SettlesFutureFailed`、`Executor_AcceptedNeverStarted_FinalizeUnstartedReachesZero`、`Executor_DuplicateAndLate_IgnoreAndReleaseOnce` 与 `Shutdown_Order_DetachesEndpointAndSurvivesLateWorkerPost` 在 DCC32/DCC64/FPC 3.2.2 Win32 全部通过。)*
+- [x] **落实接收契约。** 提交前登记请求 ID、等待令牌及完成端点。明确区分已接收、已拒绝和已撤销。提交异常或拒绝时立即撤销登记并终结 Future。已接收但未执行的工作也要有独立的撤销路径（如请求跟踪表 + 任务对象释放兜底），不能只依赖任务体内的 `finally`、全局 `OnTaskFinished`、`Stop(False)` 或 `_CancelByOwner`（后者不遍历 `FQuotaQueues`）。任务析构兜底仅投递轻量完成消息/标记，禁止同步进入 Scheduler 或再次获取线程池锁。*(2026-12-26 已通过 `TCoroRequestTable` 与 `TCoroPostEndpoint` 验收核心契约；Delphi `MWQ.ThreadPool` 适配器兜底留待下一集成里程碑。)*
+- [x] **分开两个结果。** 将任务状态、可选业务载荷和错误快照分别保存。保留已有任务封装对成功的定义，不把脚本返回值直接接到线程池的 `FSuccess`，也不使用 `TThreadPoolMetrics.Completed` 区分成败（失败任务同样递增 `Completed`）。*(2026-12-26 验收：`Executor_BusinessSignal_IndependentFromTaskStatus` 在三个目标通过。)*
+- [ ] **维护线程边界与重试归属。** 在所属线程处理消息，释放锁后再执行用户回调及清理。使用命名任务类型并显式限制最大工作线程数，过量工作排队。适配器任务默认 `CanRetry = False`（由协程定时器做退避，不在持键锁的工作线程内 `Sleep` 重试）；对于订单、数据库提交等有副作用的任务，即使交回协程层也须显式声明是否允许重试，未确认结果前禁止自动重试。完成后若需立即提交同 `Kind`/同 `Key` 后续任务，须验证 `DoTaskFinished` 早于 `LeaveKey`/`LeaveKind` 时的并发与配额行为。禁止 `TTask`、逐请求建线程，以及在持键任务中阻塞等候同键子任务。*(已通过 `CrossThread_RealWorkerPosts_CompleteAllRequests` 验证真实 `TThread` 跨线程投递；`MWQ.ThreadPool` 适配器留待集成阶段验收。)*
 - [ ] **管理在途工作与 Inbox 分阶段策略。** 第一版 Inbox 采用短锁保护，已接收任务预留完成通知节点/槽位；锁内禁止调用用户代码、析构业务对象及等待空位（允许短暂锁竞争，保证已接收请求的终态通知不丢失）。不提前承诺严格无锁或 Wait-Free；M5 压测确认队列锁成为瓶颈后，再评估现有的 `MWQ_MiscPack/src/Pool/MWQ.Pool.VyukovMPSCQueue.pas`（含 FPC 兼容、内存屏障、多平台及停机回收）。请求持有自身的租约和投递端点，工作线程不解引用已取消的 Frame。逻辑超时后，底层任务仍可能使用资源。直到任务真正退出或确认未运行，才能回收工作侧资源。
-- [ ] **验证退出次序。** 停止新提交 → 解除等待并取消自有工作 → 保持收件端可用并处理在途完成 → 对未执行请求逐一收尾 → 确认无在途回调 → 释放端点与调度器。适配器只停止自有任务，不能擅自关闭共享线程池。
-- [ ] **输出只读统计。** 记录活跃帧、各类等待、队列深度、定时器数、在途请求、拒绝、迟到、重复完成及单步耗时。MCP 展示放在宿主侧。
+- [x] **验证退出次序。** 停止新提交 → 解除等待并取消自有工作 → 保持收件端可用并处理在途完成 → 对未执行请求逐一收尾 → 确认无在途回调 → 释放端点与调度器。适配器只停止自有任务，不能擅自关闭共享线程池。*(2026-12-26 验收：`Shutdown_Order_DetachesEndpointAndSurvivesLateWorkerPost` 与 `Executor_AcceptedNeverStarted_FinalizeUnstartedReachesZero` 在三个目标通过。)*
+- [x] **输出只读统计。** 记录活跃帧、各类等待、队列深度、定时器数、在途请求、拒绝、迟到、重复完成及单步耗时。MCP 展示放在宿主侧。*(2026-12-26 已在 `src/MWQ.Coroutine.Stats.pas`、`TCoroScheduler.GetStats` 与 `TCoroRequestTable.FillStats` 实现零分配快照，并通过 `Stats_Snapshot_ReportsAccurateCountersWithoutAllocation`。)*
 
 下表用 TradeHub 的策略信号举例，验证工作任务状态与业务结果相互独立。
 
@@ -282,11 +282,11 @@ end;
 先用假后端在 M3 验证下列规则。实际接入某个后端时，再用该后端重跑对应场景。
 未选用的驱动和平台不影响 M4 的策略试点。
 
-- [ ] **防止回调重入。** 先登记请求再调用库。即使提交返回前就收到回调，也只投递到 Inbox，
+- [x] **防止回调重入。** 先登记请求再调用库。即使提交返回前就收到回调，也只投递到 Inbox，
   不直接调用 `Resume` 或等待调度器。重连时递增 `ConnectionEpoch`，回调携带请求发起时保存的值。
-  所属线程按请求 ID 和连接版本匹配操作，再用 `Generation` 与 `WaitSequence` 校验等待者。
-- [ ] **分别结束等待与底层请求。** 取消先按 M2 解除等待。请求自行保活投递端点、流、缓冲区和句柄。
-  只有确认请求不会执行或底层操作已结束后才回收。即使等待令牌失效，也要清理请求，禁止再次唤醒旧帧。
+  所属线程按请求 ID 和连接版本匹配操作，再用 `Generation` 与 `WaitSequence` 校验等待者。*(2026-12-26 已通过假后端在三个目标验证 `Wakeup_InlineCallback_DoesNotReenter` 与 `Io_ConnectionEpoch_RejectsStaleResponseAfterReconnect`。)*
+- [x] **分别结束等待与底层请求。** 取消先按 M2 解除等待。请求自行保活投递端点、流、缓冲区和句柄。
+  只有确认请求不会执行或底层操作已结束后才回收。即使等待令牌失效，也要清理请求，禁止再次唤醒旧帧。*(2026-12-26 已通过假后端在三个目标验证 `Io_InterleavedReads_AndTimeout_KeepsBufferAliveUntilDone`。)*
 - [ ] **限制并发并保留完成通知。** 文件、阻塞 HTTP、数据库和重计算分别限制并发，超量工作排队。
   达到容量上限时暂停新提交或明确拒绝。已接收请求的完成事件必须有投递空间，回调不得持锁等待队列腾空。
 
