@@ -444,6 +444,7 @@ begin
   LConn := TFDConnection.Create(nil);
   try
     LConn.DriverName := 'SQLite';
+    LConn.ResourceOptions.SilentMode := True;
     LConn.Params.Values['Database'] := ADbPath;
     LConn.Params.Values['SharedCache'] := 'False';
     LConn.Params.Values['LockingMode'] := 'Normal';
@@ -515,6 +516,7 @@ begin
   LQry := TFDQuery.Create(nil);
   try
     LConn.DriverName := 'SQLite';
+    LConn.ResourceOptions.SilentMode := True;
     LConn.Params.Values['Database'] := AUnit^.DbPath;
     LConn.Params.Values['SharedCache'] := 'False';
     LConn.Params.Values['LockingMode'] := 'Normal';
