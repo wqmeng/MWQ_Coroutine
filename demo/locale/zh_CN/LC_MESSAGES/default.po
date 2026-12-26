@@ -70,6 +70,9 @@ msgstr "文件 I/O（并发读写）"
 msgid "IOCP File Read (64 Overlapped Blocks)"
 msgstr "IOCP 文件读取（64 路重叠块）"
 
+msgid "IOCP Unbuffered Disk (64 Random Reads)"
+msgstr "IOCP 无缓存磁盘（64 路随机读）"
+
 msgid "IOCP Named Pipes (64 Concurrent)"
 msgstr "IOCP 命名管道（64 路并发）"
 
@@ -111,6 +114,9 @@ msgstr "HTTP GET/POST（本机回环）"
 
 msgid "WebSocket (Echo Loopback)"
 msgstr "WebSocket（回环回显）"
+
+msgid "CrossSocket IOCP TCP (64 Concurrent)"
+msgstr "CrossSocket IOCP TCP（64 路并发）"
 
 msgid "Producer-Consumer (Multi-Task)"
 msgstr "生产者-消费者（多任务）"

@@ -440,6 +440,11 @@ Added optional `TCoroIocpEngine` (one batching reaper thread via `GetQueuedCompl
 
 Note: Cached 256 KiB local file reads complete inline on Windows (`0.12–0.14 ms` sync vs `0.25–2.65 ms` IOCP round-trip), whereas high-concurrency latency-bound pipes/sockets yield **63x–72x** speedup with **1** reaper thread.
 
+**Unbuffered disk IOCP & optional `CrossSocket` TCP (`dsIocpUnbuffered` + `-dUSE_CROSSSOCKET` `dsCrossSocketTcp`, 2026-12-27):**
+- `dsIocpUnbuffered` (`FILE_FLAG_NO_BUFFERING` + `VirtualAlloc` page-aligned buffers, 64 random 4 KiB reads across 32 MiB file): `0.82–1.18 ms` sync vs `1.24–2.50 ms` IOCP on local NVMe SSD (~13–18 us/read; zero OS cache, showing IOCP wins primarily on slower storage/NAS or much deeper queues rather than 64 reads on local NVMe).
+- `dsCrossSocketTcp` (`{$IFDEF USE_CROSSSOCKET}`, 64 concurrent real TCP connections × 16 echoes = 1,024 round-trips, zero artificial `Sleep`): FMX64 **`26.07 → 12.07 ms` (`2.16x`)**; VCL64 `35.50 → 64.15 ms` (`0.55x`, UI pump jitter during burst).
+- Total verified scenarios: `VCL32`/`FMX32`/`LAZ64` **`17/17`**, `VCL64`/`FMX64` (all optional flags) **`20/20`**, all `Failed=0`.
+
 ## 9. M6 — Add a Pascal source translator if needed
 
 **Entry criteria** Start when the M4 pilot shows repeated mistakes in handwritten state machines involving loops, nested waits, or error cleanup, and the M1–M3 runtime interfaces are stable. Use the smallest real example to define the syntax subset. Translating host code does not change where DWScript can suspend internally.

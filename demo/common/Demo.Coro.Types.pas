@@ -11,6 +11,7 @@ type
   TDemoScenarioId = (
     dsFileIo,
     dsIocpFile,
+    dsIocpUnbuffered,
     dsIocpPipes,
     dsStream,
     dsJson,
@@ -29,6 +30,9 @@ type
     {$ENDIF}
     dsHttpGetPost,
     dsWebSocket,
+    {$IFDEF USE_CROSSSOCKET}
+    dsCrossSocketTcp,
+    {$ENDIF}
     dsProducerConsumer,
     dsTimerCancel
   );
@@ -99,6 +103,7 @@ begin
   case AScenario of
     dsFileIo: Result := 'File I/O (Concurrent Read/Write)';
     dsIocpFile: Result := 'IOCP File Read (64 Overlapped Blocks)';
+    dsIocpUnbuffered: Result := 'IOCP Unbuffered Disk (64 Random Reads)';
     dsIocpPipes: Result := 'IOCP Named Pipes (64 Concurrent)';
     dsStream: Result := 'Stream (Memory Copy & Seek)';
     dsJson: Result := 'JSON (Serialize & Parse)';
@@ -117,6 +122,9 @@ begin
     {$ENDIF}
     dsHttpGetPost: Result := 'HTTP GET/POST (Loopback)';
     dsWebSocket: Result := 'WebSocket (Echo Loopback)';
+    {$IFDEF USE_CROSSSOCKET}
+    dsCrossSocketTcp: Result := 'CrossSocket IOCP TCP (64 Concurrent)';
+    {$ENDIF}
     dsProducerConsumer: Result := 'Producer-Consumer (Multi-Task)';
     dsTimerCancel: Result := 'Scheduler (Timer & Cancel Storm)';
   else

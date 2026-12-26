@@ -37,6 +37,9 @@ uses
   SyncObjs,
   {$IFDEF MSWINDOWS}
   Windows,
+  {$IFDEF USE_CROSSSOCKET}
+  Winapi.WinSock2,
+  {$ENDIF}
   {$ENDIF}
   {$IFDEF FPC}
   ZStream,
@@ -70,6 +73,10 @@ uses
   {$ENDIF}
   {$IFDEF USE_NESLIB_JSON}
   Neslib.Json,
+  {$ENDIF}
+  {$IFDEF USE_CROSSSOCKET}
+  Net.CrossSocket.Base,
+  Net.CrossSocket,
   {$ENDIF}
   {$ENDIF}
   MWQ.Coroutine.Types,
@@ -240,6 +247,7 @@ begin
   case AScenario of
     dsFileIo: Result := 16 * AScale;
     dsIocpFile: Result := 64 * AScale;
+    dsIocpUnbuffered: Result := 64 * AScale;
     dsIocpPipes: Result := 64 * AScale;
     dsStream: Result := 64 * AScale;
     dsJson: Result := 128 * AScale;
@@ -258,6 +266,9 @@ begin
     {$ENDIF}
     dsHttpGetPost: Result := 16 * AScale;
     dsWebSocket: Result := 24 * AScale;
+    {$IFDEF USE_CROSSSOCKET}
+    dsCrossSocketTcp: Result := 64 * AScale;
+    {$ENDIF}
     dsProducerConsumer: Result := 64 * AScale;
     dsTimerCancel: Result := 4000 * AScale;
   else
@@ -1389,6 +1400,491 @@ begin
   SysUtils.DeleteFile(LPath);
 end;
 
+function RunIocpUnbufferedScenario(AMode: TDemoMode; const AConfig: TDemoRunConfig;
+  AOnPump: TDemoUiPumpProc; AUserData: Pointer): TDemoBenchResult;
+const
+  TOTAL_BLOCKS = 8192; // 32 MiB file (8192 * 4 KiB sectors)
+  WRITE_CHUNK_BLOCKS = 256; // 1 MiB write buffer
+var
+  LCount, I, J, LBlockIdx, LDone: Integer;
+  LPath: string;
+  LStream: TFileStream;
+  LWriteChunk: array of Byte;
+  LHandle: THandle;
+  LAlignedMem: PByte;
+  LReadBufs: array of PByte;
+  LIocp: TCoroIocpEngine;
+  LOps: array of PCoroIocpOp;
+  LFramePool: TCoroBlockPool;
+  LFrames: array of PDemoFrame;
+  LFutures: array of TCoroFuture;
+  LSched: TCoroScheduler;
+  LEndpoint: TCoroPostEndpoint;
+  LDoneEvent: SyncObjs.TEvent;
+  LOvl: TOverlapped;
+  LRead: DWORD;
+  LOffset: Int64;
+  LStartMs, LPollStart, LPollDt: Double;
+begin
+  LCount := ScenarioUnitCount(dsIocpUnbuffered, AConfig.ScaleFactor);
+  Result.Scenario := dsIocpUnbuffered;
+  Result.Mode := AMode;
+  Result.Success := False;
+  Result.ElapsedMs := 0;
+  Result.Operations := LCount;
+  Result.OpsPerSec := 0;
+  Result.MaxUiStallMs := 0;
+  Result.SvgPreviewXml := '';
+  Result.ErrorMessage := '';
+
+  ForceDirectories(AConfig.TempDir);
+  LPath := IncludeTrailingPathDelimiter(AConfig.TempDir) + 'coro_demo_iocp_nobuf.bin';
+  SetLength(LWriteChunk, WRITE_CHUNK_BLOCKS * IOCP_BLOCK_LEN);
+  LStream := TFileStream.Create(LPath, fmCreate or fmShareDenyNone);
+  try
+    for I := 0 to (TOTAL_BLOCKS div WRITE_CHUNK_BLOCKS) - 1 do
+    begin
+      for J := 0 to WRITE_CHUNK_BLOCKS - 1 do
+      begin
+        LBlockIdx := I * WRITE_CHUNK_BLOCKS + J;
+        // Tag last byte of each 4 KiB sector deterministically for fast verification.
+        LWriteChunk[(J + 1) * IOCP_BLOCK_LEN - 1] := MakeIocpBlockByte(LBlockIdx, IOCP_BLOCK_LEN - 1);
+      end;
+      LStream.WriteBuffer(LWriteChunk[0], Length(LWriteChunk));
+    end;
+  finally
+    LStream.Free;
+  end;
+
+  // VirtualAlloc returns page-aligned memory required by FILE_FLAG_NO_BUFFERING.
+  LAlignedMem := VirtualAlloc(nil, SIZE_T(LCount) * IOCP_BLOCK_LEN,
+    MEM_COMMIT or MEM_RESERVE, PAGE_READWRITE);
+  if LAlignedMem = nil then
+  begin
+    SysUtils.DeleteFile(LPath);
+    Result.ErrorMessage := 'VirtualAlloc failed';
+    Exit;
+  end;
+
+  try
+    if AMode = dmTraditional then
+    begin
+      LHandle := CreateFileW(PWideChar(WideString(LPath)), GENERIC_READ,
+        FILE_SHARE_READ, nil, OPEN_EXISTING, FILE_FLAG_NO_BUFFERING, 0);
+      if LHandle = INVALID_HANDLE_VALUE then
+        raise Exception.CreateFmt('CreateFileW nobuf sync failed: %d', [GetLastError]);
+      try
+        LStartMs := NowMsDouble;
+        for I := 0 to LCount - 1 do
+        begin
+          LBlockIdx := (I * 127) mod TOTAL_BLOCKS;
+          LOffset := Int64(LBlockIdx) * IOCP_BLOCK_LEN;
+          FillChar(LOvl, SizeOf(LOvl), 0);
+          LOvl.Offset := DWORD(UInt64(LOffset) and $FFFFFFFF);
+          LOvl.OffsetHigh := DWORD(UInt64(LOffset) shr 32);
+          LRead := 0;
+          if (not ReadFile(LHandle, (LAlignedMem + NativeInt(I) * IOCP_BLOCK_LEN)^,
+                IOCP_BLOCK_LEN, LRead, @LOvl)) or (LRead <> IOCP_BLOCK_LEN) then
+            raise Exception.Create('Sync nobuf ReadFile failed');
+          if (LAlignedMem + NativeInt(I) * IOCP_BLOCK_LEN)[IOCP_BLOCK_LEN - 1] <>
+             MakeIocpBlockByte(LBlockIdx, IOCP_BLOCK_LEN - 1) then
+            raise Exception.Create('Sync nobuf verify mismatch');
+        end;
+        Result.ElapsedMs := NowMsDouble - LStartMs;
+        Result.MaxUiStallMs := Result.ElapsedMs;
+        Result.Success := True;
+      finally
+        CloseHandle(LHandle);
+      end;
+    end
+    else
+    begin
+      LHandle := CreateFileW(PWideChar(WideString(LPath)), GENERIC_READ,
+        FILE_SHARE_READ, nil, OPEN_EXISTING, FILE_FLAG_OVERLAPPED or FILE_FLAG_NO_BUFFERING, 0);
+      if LHandle = INVALID_HANDLE_VALUE then
+        raise Exception.CreateFmt('CreateFileW nobuf overlapped failed: %d', [GetLastError]);
+      LIocp := TCoroIocpEngine.Create(LCount + 8);
+      LFramePool := TCoroBlockPool.Create(SizeOf(TDemoFrame), LCount, False);
+      LSched := TCoroScheduler.Create;
+      LEndpoint := TCoroPostEndpoint.Create(LSched);
+      LDoneEvent := SyncObjs.TEvent.Create(nil, False, False, '');
+      SetLength(LReadBufs, LCount);
+      SetLength(LOps, LCount);
+      SetLength(LFrames, LCount);
+      SetLength(LFutures, LCount);
+      try
+        if not LIocp.AssociateHandle(LHandle) then
+          raise Exception.Create('IOCP nobuf AssociateHandle failed');
+        LSched.Reserve(LCount + 8, LCount + 8, LCount + 8, 16);
+        for I := 0 to LCount - 1 do
+        begin
+          LReadBufs[I] := LAlignedMem + NativeInt(I) * IOCP_BLOCK_LEN;
+          LFrames[I] := PDemoFrame(LFramePool.Acquire);
+          FillChar(LFrames[I]^, SizeOf(TDemoFrame), 0);
+          LFrames[I]^.Scheduler := LSched;
+          LFutures[I] := TCoroFuture.Create;
+          LSched.Spawn(LFrames[I], DemoWaitResume, nil);
+        end;
+        LSched.Poll(LCount + 8, 0);
+
+        LStartMs := NowMsDouble;
+        // Submit all random 4 KiB unbuffered reads simultaneously (queue depth = LCount).
+        for I := 0 to LCount - 1 do
+        begin
+          LBlockIdx := (I * 127) mod TOTAL_BLOCKS;
+          LOps[I] := LIocp.SubmitRead(LHandle, LReadBufs[I], IOCP_BLOCK_LEN,
+            Int64(LBlockIdx) * IOCP_BLOCK_LEN, LEndpoint, LFrames[I]^.Token, LFutures[I],
+            LDoneEvent, NativeUInt(LBlockIdx));
+        end;
+
+        repeat
+          LPollStart := NowMsDouble;
+          LSched.Poll(64, 8);
+          if Assigned(AOnPump) then
+            AOnPump(AUserData);
+          LPollDt := NowMsDouble - LPollStart;
+          if LPollDt > Result.MaxUiStallMs then
+            Result.MaxUiStallMs := LPollDt;
+          LDone := 0;
+          for I := 0 to LCount - 1 do
+            if LFrames[I]^.WakeCount = 1 then
+              Inc(LDone);
+          if LDone < LCount then
+            LDoneEvent.WaitFor(10);
+        until LDone = LCount;
+        Result.ElapsedMs := NowMsDouble - LStartMs;
+        LIocp.WaitDrain(3000);
+
+        Result.Success := True;
+        for I := 0 to LCount - 1 do
+        begin
+          LBlockIdx := (I * 127) mod TOTAL_BLOCKS;
+          if (LOps[I] = nil) or (LOps[I]^.ErrorCode <> ERROR_SUCCESS) or
+             (LOps[I]^.BytesTransferred <> IOCP_BLOCK_LEN) or
+             (LReadBufs[I][IOCP_BLOCK_LEN - 1] <> MakeIocpBlockByte(LBlockIdx, IOCP_BLOCK_LEN - 1)) then
+          begin
+            Result.Success := False;
+            if Result.ErrorMessage = '' then
+              Result.ErrorMessage := Format('IOCP nobuf op %d failed (err=%d)',
+                [I, Integer(LOps[I]^.ErrorCode)]);
+          end;
+        end;
+      finally
+        LIocp.Shutdown;
+        for I := 0 to LCount - 1 do
+        begin
+          if LOps[I] <> nil then
+            LIocp.ReleaseOp(LOps[I]);
+          if LFutures[I] <> nil then
+            LFutures[I].Release;
+          if LFrames[I] <> nil then
+            LFramePool.Release(LFrames[I]);
+        end;
+        LEndpoint.Detach;
+        LEndpoint.Release;
+        LDoneEvent.Free;
+        LSched.Free;
+        LFramePool.Free;
+        LIocp.Free;
+        CloseHandle(LHandle);
+      end;
+    end;
+    if Result.ElapsedMs > 0.001 then
+      Result.OpsPerSec := (Result.Operations / Result.ElapsedMs) * 1000.0;
+  except
+    on E: Exception do
+    begin
+      Result.Success := False;
+      Result.ErrorMessage := E.ClassName + ': ' + E.Message;
+    end;
+  end;
+  VirtualFree(LAlignedMem, 0, MEM_RELEASE);
+  SysUtils.DeleteFile(LPath);
+end;
+
+{$IFDEF USE_CROSSSOCKET}
+type
+  TCsClientSlot = record
+    Received: Integer;
+    Ok: Boolean;
+    Token: TCoroWaitToken;
+    Future: TCoroFuture;
+  end;
+  PCsClientSlot = ^TCsClientSlot;
+
+  TCsBenchBridge = class
+  private
+    FServer: ICrossSocket;
+    FClient: ICrossSocket;
+    FEndpoint: TCoroPostEndpoint;
+    FDoneEvent: SyncObjs.TEvent;
+    FRemaining: Integer;
+    FLock: SyncObjs.TCriticalSection;
+    FEchoCount: Integer;
+    procedure OnServerReceived(const Sender: TObject; const AConnection: ICrossConnection;
+      const ABuf: Pointer; const ALen: Integer);
+    procedure OnClientReceived(const Sender: TObject; const AConnection: ICrossConnection;
+      const ABuf: Pointer; const ALen: Integer);
+  public
+    constructor Create(AEndpoint: TCoroPostEndpoint; ADoneEvent: SyncObjs.TEvent;
+      ACount, AEchoCount: Integer);
+    destructor Destroy; override;
+    property Server: ICrossSocket read FServer;
+    property Client: ICrossSocket read FClient;
+    property Remaining: Integer read FRemaining;
+  end;
+
+constructor TCsBenchBridge.Create(AEndpoint: TCoroPostEndpoint;
+  ADoneEvent: SyncObjs.TEvent; ACount, AEchoCount: Integer);
+begin
+  inherited Create;
+  FEndpoint := AEndpoint;
+  FEndpoint.AddRef;
+  FDoneEvent := ADoneEvent;
+  FRemaining := ACount;
+  FEchoCount := AEchoCount;
+  FLock := SyncObjs.TCriticalSection.Create;
+  FServer := TCrossSocket.Create(1);
+  FServer.OnReceived := OnServerReceived;
+  FClient := TCrossSocket.Create(1);
+  FClient.OnReceived := OnClientReceived;
+end;
+
+destructor TCsBenchBridge.Destroy;
+begin
+  FClient.CloseAll;
+  FServer.CloseAll;
+  FClient.StopLoop;
+  FServer.StopLoop;
+  FClient := nil;
+  FServer := nil;
+  FLock.Free;
+  FEndpoint.Release;
+  inherited Destroy;
+end;
+
+procedure TCsBenchBridge.OnServerReceived(const Sender: TObject;
+  const AConnection: ICrossConnection; const ABuf: Pointer; const ALen: Integer);
+var
+  LCopy: TBytes;
+begin
+  if (ABuf = nil) or (ALen <= 0) then
+    Exit;
+  SetLength(LCopy, ALen);
+  Move(ABuf^, LCopy[0], ALen);
+  AConnection.SendBytes(LCopy);
+end;
+
+procedure TCsBenchBridge.OnClientReceived(const Sender: TObject;
+  const AConnection: ICrossConnection; const ABuf: Pointer; const ALen: Integer);
+var
+  LSlot: PCsClientSlot;
+  LPayload: TBytes;
+begin
+  if (ABuf = nil) or (ALen <= 0) or (AConnection = nil) then
+    Exit;
+  LSlot := PCsClientSlot(AConnection.UserObject);
+  if LSlot = nil then
+    Exit;
+  Inc(LSlot^.Received);
+  if LSlot^.Received < FEchoCount then
+  begin
+    SetLength(LPayload, ALen);
+    Move(ABuf^, LPayload[0], ALen);
+    AConnection.SendBytes(LPayload);
+  end
+  else
+  begin
+    LSlot^.Ok := True;
+    LSlot^.Future.TrySetSucceeded;
+    FEndpoint.PostWake(LSlot^.Token, wrCompleted);
+    TInterlocked.Decrement(FRemaining);
+    FDoneEvent.SetEvent;
+  end;
+end;
+
+function RunCrossSocketTcpScenario(AMode: TDemoMode; const AConfig: TDemoRunConfig;
+  AOnPump: TDemoUiPumpProc; AUserData: Pointer): TDemoBenchResult;
+const
+  ECHO_COUNT = 16;
+  MSG_TEXT = 'CS_IOCP_ECHO_16B';
+var
+  LCount, I, J, LDone: Integer;
+  LSched: TCoroScheduler;
+  LEndpoint: TCoroPostEndpoint;
+  LFramePool: TCoroBlockPool;
+  LFrames: array of PDemoFrame;
+  LSlots: array of TCsClientSlot;
+  LBridge: TCsBenchBridge;
+  LListenEv, LDoneEv: SyncObjs.TEvent;
+  LPort: Word;
+  LListenOk: Boolean;
+  LPayload: TBytes;
+  LSock: TSocket;
+  LAddr: TSockAddrIn;
+  LRxBuf: array[0..63] of AnsiChar;
+  LMsg: AnsiString;
+  LGot: Integer;
+  LStartMs, LPollStart, LPollDt: Double;
+  procedure ConnectSlot(ASlot: PCsClientSlot);
+  begin
+    LBridge.Client.Connect('127.0.0.1', LPort,
+      procedure(const AConnection: ICrossConnection; const ASuccess: Boolean)
+      begin
+        if ASuccess and (AConnection <> nil) then
+        begin
+          AConnection.UserObject := TObject(ASlot);
+          AConnection.SendBytes(LPayload);
+        end
+        else
+        begin
+          ASlot^.Ok := False;
+          ASlot^.Future.TrySetFailed(MakeErrorSnapshot(1, 'ECs', 'Connect failed'));
+          LEndpoint.PostWake(ASlot^.Token, wrCompleted);
+          TInterlocked.Decrement(LBridge.FRemaining);
+          LDoneEv.SetEvent;
+        end;
+      end);
+  end;
+
+begin
+  LCount := ScenarioUnitCount(dsCrossSocketTcp, AConfig.ScaleFactor);
+  Result.Scenario := dsCrossSocketTcp;
+  Result.Mode := AMode;
+  Result.Success := False;
+  Result.ElapsedMs := 0;
+  Result.Operations := LCount * ECHO_COUNT;
+  Result.OpsPerSec := 0;
+  Result.MaxUiStallMs := 0;
+  Result.SvgPreviewXml := '';
+  Result.ErrorMessage := '';
+
+  LSched := TCoroScheduler.Create;
+  LEndpoint := TCoroPostEndpoint.Create(LSched);
+  LDoneEv := SyncObjs.TEvent.Create(nil, False, False, '');
+  LListenEv := SyncObjs.TEvent.Create(nil, True, False, '');
+  LBridge := TCsBenchBridge.Create(LEndpoint, LDoneEv, LCount, ECHO_COUNT);
+  LPort := 0;
+  LListenOk := False;
+  try
+    LBridge.Server.Listen('127.0.0.1', 0,
+      procedure(const AListen: ICrossListen; const ASuccess: Boolean)
+      begin
+        LListenOk := ASuccess;
+        if ASuccess and (AListen <> nil) then
+          LPort := AListen.LocalPort;
+        LListenEv.SetEvent;
+      end);
+    if (LListenEv.WaitFor(5000) <> wrSignaled) or (not LListenOk) or (LPort = 0) then
+      raise Exception.Create('CrossSocket Listen failed');
+
+    if AMode = dmTraditional then
+    begin
+      LMsg := AnsiString(MSG_TEXT);
+      LStartMs := NowMsDouble;
+      for I := 0 to LCount - 1 do
+      begin
+        LSock := socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+        if LSock = INVALID_SOCKET then
+          raise Exception.Create('Winsock socket failed');
+        try
+          FillChar(LAddr, SizeOf(LAddr), 0);
+          LAddr.sin_family := AF_INET;
+          LAddr.sin_addr.S_addr := inet_addr('127.0.0.1');
+          LAddr.sin_port := htons(LPort);
+          if connect(LSock, TSockAddr(LAddr), SizeOf(LAddr)) <> 0 then
+            raise Exception.Create('Winsock connect failed');
+          for J := 1 to ECHO_COUNT do
+          begin
+            if send(LSock, PAnsiChar(LMsg)^, Length(LMsg), 0) <> Length(LMsg) then
+              raise Exception.Create('Winsock send failed');
+            LGot := recv(LSock, LRxBuf[0], Length(LMsg), 0);
+            if LGot <> Length(LMsg) then
+              raise Exception.Create('Winsock recv mismatch');
+          end;
+        finally
+          closesocket(LSock);
+        end;
+      end;
+      Result.ElapsedMs := NowMsDouble - LStartMs;
+      Result.MaxUiStallMs := Result.ElapsedMs;
+      Result.Success := True;
+    end
+    else
+    begin
+      LFramePool := TCoroBlockPool.Create(SizeOf(TDemoFrame), LCount, False);
+      SetLength(LFrames, LCount);
+      SetLength(LSlots, LCount);
+      LPayload := TEncoding.UTF8.GetBytes(MSG_TEXT);
+      try
+        LSched.Reserve(LCount + 8, LCount + 8, LCount + 8, 16);
+        for I := 0 to LCount - 1 do
+        begin
+          FillChar(LSlots[I], SizeOf(LSlots[I]), 0);
+          LSlots[I].Future := TCoroFuture.Create;
+          LFrames[I] := PDemoFrame(LFramePool.Acquire);
+          FillChar(LFrames[I]^, SizeOf(TDemoFrame), 0);
+          LFrames[I]^.Scheduler := LSched;
+          LSched.Spawn(LFrames[I], DemoWaitResume, nil);
+        end;
+        LSched.Poll(LCount + 8, 0);
+        for I := 0 to LCount - 1 do
+          LSlots[I].Token := LFrames[I]^.Token;
+
+        LStartMs := NowMsDouble;
+        for I := 0 to LCount - 1 do
+          ConnectSlot(@LSlots[I]);
+
+        repeat
+          LPollStart := NowMsDouble;
+          LSched.Poll(64, 8);
+          if Assigned(AOnPump) then
+            AOnPump(AUserData);
+          LPollDt := NowMsDouble - LPollStart;
+          if LPollDt > Result.MaxUiStallMs then
+            Result.MaxUiStallMs := LPollDt;
+          LDone := 0;
+          for I := 0 to LCount - 1 do
+            if LFrames[I]^.WakeCount = 1 then
+              Inc(LDone);
+          if LDone < LCount then
+            LDoneEv.WaitFor(10);
+        until LDone = LCount;
+        Result.ElapsedMs := NowMsDouble - LStartMs;
+
+        Result.Success := True;
+        for I := 0 to LCount - 1 do
+          if not LSlots[I].Ok then
+            Result.Success := False;
+      finally
+        for I := 0 to LCount - 1 do
+        begin
+          if LSlots[I].Future <> nil then
+            LSlots[I].Future.Release;
+          if LFrames[I] <> nil then
+            LFramePool.Release(LFrames[I]);
+        end;
+        LFramePool.Free;
+      end;
+    end;
+    if Result.ElapsedMs > 0.001 then
+      Result.OpsPerSec := (Result.Operations / Result.ElapsedMs) * 1000.0;
+  except
+    on E: Exception do
+    begin
+      Result.Success := False;
+      Result.ErrorMessage := E.ClassName + ': ' + E.Message;
+    end;
+  end;
+  LBridge.Free;
+  LListenEv.Free;
+  LDoneEv.Free;
+  LEndpoint.Detach;
+  LEndpoint.Release;
+  LSched.Free;
+end;
+{$ENDIF}
+
 function RunIocpPipesScenario(AMode: TDemoMode; const AConfig: TDemoRunConfig;
   AOnPump: TDemoUiPumpProc; AUserData: Pointer): TDemoBenchResult;
 var
@@ -1927,11 +2423,23 @@ begin
     Result := RunIocpFileScenario(AMode, AConfig, AOnPump, AUserData);
     Exit;
   end;
+  if AScenario = dsIocpUnbuffered then
+  begin
+    Result := RunIocpUnbufferedScenario(AMode, AConfig, AOnPump, AUserData);
+    Exit;
+  end;
   if AScenario = dsIocpPipes then
   begin
     Result := RunIocpPipesScenario(AMode, AConfig, AOnPump, AUserData);
     Exit;
   end;
+  {$IFDEF USE_CROSSSOCKET}
+  if AScenario = dsCrossSocketTcp then
+  begin
+    Result := RunCrossSocketTcpScenario(AMode, AConfig, AOnPump, AUserData);
+    Exit;
+  end;
+  {$ENDIF}
   {$ENDIF}
   if AScenario = dsTimerCancel then
   begin

@@ -70,6 +70,9 @@ msgstr "File I/O (Concurrent Read/Write)"
 msgid "IOCP File Read (64 Overlapped Blocks)"
 msgstr "IOCP File Read (64 Overlapped Blocks)"
 
+msgid "IOCP Unbuffered Disk (64 Random Reads)"
+msgstr "IOCP Unbuffered Disk (64 Random Reads)"
+
 msgid "IOCP Named Pipes (64 Concurrent)"
 msgstr "IOCP Named Pipes (64 Concurrent)"
 
@@ -111,6 +114,9 @@ msgstr "HTTP GET/POST (Loopback)"
 
 msgid "WebSocket (Echo Loopback)"
 msgstr "WebSocket (Echo Loopback)"
+
+msgid "CrossSocket IOCP TCP (64 Concurrent)"
+msgstr "CrossSocket IOCP TCP (64 Concurrent)"
 
 msgid "Producer-Consumer (Multi-Task)"
 msgstr "Producer-Consumer (Multi-Task)"

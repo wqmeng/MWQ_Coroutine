@@ -440,6 +440,11 @@ FPC HeapTrc（`-gh`）实测 `2497 分配 / 2497 释放 / 0 未释放块`。短�
 
 注：命中系统页缓存的 256 KiB 小文件在 Windows 上直接同步返回更快（`0.12–0.14 ms` vs IOCP 往返 `0.25–2.65 ms`），而在高并发、带等待延迟的命名管道/Socket 场景中，仅用 **1 个 IOCP 线程**即可获得 **63x–72x** 加速。
 
+**无缓存随机磁盘 IOCP 与可选 `CrossSocket` TCP（`dsIocpUnbuffered` + `-dUSE_CROSSSOCKET` `dsCrossSocketTcp`，2026-12-27）：**
+- `dsIocpUnbuffered`（`FILE_FLAG_NO_BUFFERING` + `VirtualAlloc` 页对齐缓冲，32 MiB 文件随机 64×4 KiB 读）：本地 NVMe SSD 实测同步 `0.82–1.18 ms` vs IOCP `1.24–2.50 ms`（单次仅 ~13–18 微秒，说明无缓存小队列在高速本地 NVMe 上仍受限于提交/收割往返；IOCP 更适合慢盘/NAS/网络或更深队列）。
+- `dsCrossSocketTcp`（`{$IFDEF USE_CROSSSOCKET}`，64 路真实并发 TCP × 16 次回显 = 1,024 次往返，无人工 `Sleep`）：FMX64 **`26.07 → 12.07 ms`（`2.16x`）**；VCL64 `35.50 → 64.15 ms`（`0.55x`，突发期受 UI 泵消息抖动影响）。
+- 全部 5 个 GUI 目标通过：`VCL32`/`FMX32`/`LAZ64` **`17/17`**，`VCL64`/`FMX64`（含全部可选宏）**`20/20`**，全部 `Failed=0`。
+
 ## 9. M6　按需增加 Pascal 源码转换器
 
 **启动条件**　M4 的试点表明手写状态机在循环、嵌套等待或错误清理中反复出错，且 M1–M3 的运行接口已经稳定。用最小真实案例决定语法范围。宿主转换器不改变 DWScript 内部的暂停能力。
