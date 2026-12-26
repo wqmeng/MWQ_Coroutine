@@ -355,7 +355,7 @@ end;
   - 文件流、Windows IOCP（8 路并发 4 KiB 读取）与命名管道 `CancelIoEx`（`tests/integration/Test.Coro.IO.Files.pas`）：DCC32、DCC64 与 FPC 3.2.2 Win32 全部通过。
   - 本机 HTTP（`tests/integration/Test.Coro.IO.Http.pas`）：Delphi `THTTPClient.Get` / `BeginGet` 与 FPC `TFPHTTPClient.Get` 全部通过。
   - SQLite WAL（`tests/integration/Test.Coro.IO.Sqlite.pas`）：FireDAC（`SharedCache=False`、`LockingMode=Normal`、`JournalMode=WAL`）与 FPC SQLDB（`stoUseImplicit` 开启 WAL）均通过超时后延时提交/回滚及独立读验证（提交 1 行、回滚 0 行）。
-  - 只读 `MWQ.ThreadPool` 适配器（`adapters/MWQ.Coroutine.ThreadPool.pas`、`tests/delphi/Test.Coro.ThreadPool.pas`）与 `CrossSocket` 本机回环回显（`tests/delphi/Test.Coro.CrossSocket.pas`）：DCC32 与 DCC64 均 `5/5` 通过。并实测确认 `TCommonThreadPool` 多工作线程下对同 `Task.Key` 保证互斥执行，严格 FIFO 需设 `MaxWorkers=1` 或由适配层串行排队。
+  - 只读 `MWQ.ThreadPool` 适配器（`adapters/MWQ.Coroutine.ThreadPool.pas`、`tests/delphi/Test.Coro.ThreadPool.pas`）与 `CrossSocket` 本机回环回显（`tests/delphi/Test.Coro.CrossSocket.pas`）：DCC32 与 DCC64 均 `8/8` 通过。实测确认 `TCommonThreadPool` 多工作线程下对同 `Task.Key` 保证互斥执行，并已在不改动 `MWQ_ThreadPool` 的前提下增量提供 `SubmitOrdered`（可复用按 Key 环形缓冲通道，同 Key 至多 1 个在途任务），兼顾同 Key 严格 FIFO 与跨 Key 并行。
 
 ### 10.1 复核时已完成的独立探针
 

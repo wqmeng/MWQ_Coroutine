@@ -15,7 +15,7 @@ MWQ_Coroutine 是面向 Delphi 和 Free Pascal（含 Lazarus）的通用无栈�
 - **`v1.0.0-runtime-core`：** 第一阶段跨 Delphi/FPC 纯无栈协程运行库内核完成（DCC32 37.0、DCC64 37.0 与 FPC 3.2.2 Win32 `43/43` 共同测试零警告通过，FPC HeapTrc 0 泄漏块）。
 - **`v1.1.0-io-acceptance`：** 在 `MWQ_Coroutine` 仓库内完成隔离的异步场景与常用开发库对接验收测试（未修改任何外部仓库）：
   - `CoroIoTests.dpr`：文件流、Windows IOCP 与命名管道 `CancelIoEx`、本机 HTTP（Delphi `THTTPClient` 同步/`BeginGet` 与 FPC `TFPHTTPClient`）、SQLite WAL（FireDAC 与 FPC SQLDB）—— DCC32 `8/8`、DCC64 `8/8`、FPC 3.2.2 Win32 `7/7`（HeapTrc 0 泄漏块）。
-  - `CoroDelphiTests.dpr`：只读 `MWQ.ThreadPool` 适配器（`adapters/MWQ.Coroutine.ThreadPool.pas`）与 `CrossSocket` 本机回环回显 —— DCC32 `5/5`、DCC64 `5/5`。
+  - `CoroDelphiTests.dpr`：只读 `MWQ.ThreadPool` 适配器（`adapters/MWQ.Coroutine.ThreadPool.pas`，含增量可选的 `SubmitOrdered` 按 Key 严格 FIFO 队列）与 `CrossSocket` 本机回环回显 —— DCC32 `8/8`、DCC64 `8/8`。
 - **暂缓：** M4 TradeHub 宿主试点暂缓，保持 TradeHub、`MWQ_StockPack` 与 `MWQ_ThreadPool` 原状稳定运行。
 - **状态：** 已在 `v1.1.0-io-acceptance` 重大里程碑暂停，待确认后进入第二阶段（M6 Pascal 源码转换器）。
 

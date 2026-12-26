@@ -195,6 +195,285 @@ begin
   RunKeyedBatchTest(1, 9104, True);
 end;
 
+procedure ThreadPool_SubmitOrdered_PreservesStrictFifoWithTwoWorkers;
+const
+  TASK_COUNT = 4;
+  TEST_KIND = 9105;
+var
+  LPool: TCommonThreadPool;
+  LAdapter: TCoroThreadPoolAdapter;
+  LSched: TCoroScheduler;
+  LEndpoint: TCoroPostEndpoint;
+  LLock: TCriticalSection;
+  LOrder: string;
+  LActive, LMaxActive: Integer;
+  LFrames: array[0..TASK_COUNT - 1] of TPoolWaitFrame;
+  LFutures: array[0..TASK_COUNT - 1] of TCoroFuture;
+  LCtxs: array[0..TASK_COUNT - 1] of TFifoWorkCtx;
+  I, LDone, LSpin: Integer;
+begin
+  LOrder := '';
+  LActive := 0;
+  LMaxActive := 0;
+  LLock := TCriticalSection.Create;
+  LPool := TCommonThreadPool.Create(2);
+  LSched := TCoroScheduler.Create;
+  LEndpoint := TCoroPostEndpoint.Create(LSched);
+  LAdapter := TCoroThreadPoolAdapter.Create(LPool, TEST_KIND, 44);
+  try
+    LAdapter.RegisterKind('CoroTestOrderedFifo', 2, 0, 0, 0);
+    for I := 0 to TASK_COUNT - 1 do
+    begin
+      FillChar(LFrames[I], SizeOf(LFrames[I]), 0);
+      LFrames[I].Scheduler := LSched;
+      LFutures[I] := TCoroFuture.Create;
+      LSched.Spawn(@LFrames[I], PoolWaitResume, nil);
+    end;
+    LSched.Poll(TASK_COUNT * 2, 0);
+
+    for I := 0 to TASK_COUNT - 1 do
+    begin
+      LCtxs[I].Id := I + 1;
+      LCtxs[I].SignalValue := (I mod 2 = 0);
+      LCtxs[I].Lock := LLock;
+      LCtxs[I].ActiveCount := @LActive;
+      LCtxs[I].MaxActive := @LMaxActive;
+      LCtxs[I].Order := @LOrder;
+      LAdapter.SubmitOrdered(LEndpoint, LFutures[I], LFrames[I].Token, UIntPtr(1),
+        FifoWorkProc, @LCtxs[I]);
+    end;
+
+    LSpin := 0;
+    repeat
+      LSched.Poll(TASK_COUNT * 2, 0);
+      LDone := 0;
+      for I := 0 to TASK_COUNT - 1 do
+        if LFrames[I].WakeCount = 1 then
+          Inc(LDone);
+      if LDone < TASK_COUNT then
+      begin
+        Sleep(1);
+        Inc(LSpin);
+      end;
+    until (LDone = TASK_COUNT) or (LSpin > 5000);
+
+    Check(LDone = TASK_COUNT, 'All SubmitOrdered tasks must complete and wake');
+    Check(LMaxActive = 1, Format('Same-key ordered tasks must never overlap, got max=%d', [LMaxActive]));
+    Check(LOrder = '1234', 'SubmitOrdered must guarantee strict FIFO with 2 workers, got: ' + LOrder);
+    for I := 0 to TASK_COUNT - 1 do
+    begin
+      Check(LFutures[I].Status = fsSucceeded, 'Ordered task future must succeed');
+      Check(NativeUInt(LFutures[I].Payload) = NativeUInt(Ord(I mod 2 = 0)),
+        'Ordered task payload mismatch');
+      LFutures[I].Release;
+    end;
+  finally
+    LAdapter.Free;
+    LPool.Stop(True);
+    LPool.Free;
+    LEndpoint.Detach;
+    LEndpoint.Release;
+    LSched.Free;
+    LLock.Free;
+  end;
+end;
+
+type
+  TBarrierWorkCtx = record
+    Entered: PInteger;
+    MaxEntered: PInteger;
+    BothEntered: TEvent;
+  end;
+  PBarrierWorkCtx = ^TBarrierWorkCtx;
+
+procedure BarrierWorkProc(AWorkCtx: Pointer; out APayload: Pointer;
+  out ARelease: TCoroPayloadRelease);
+var
+  LCtx: PBarrierWorkCtx;
+  LNow: Integer;
+begin
+  LCtx := PBarrierWorkCtx(AWorkCtx);
+  LNow := TInterlocked.Increment(LCtx^.Entered^);
+  if LNow > LCtx^.MaxEntered^ then
+    TInterlocked.Exchange(LCtx^.MaxEntered^, LNow);
+  if LNow >= 2 then
+    LCtx^.BothEntered.SetEvent;
+  LCtx^.BothEntered.WaitFor(3000);
+  TInterlocked.Decrement(LCtx^.Entered^);
+  APayload := nil;
+  ARelease := nil;
+end;
+
+procedure ThreadPool_SubmitOrdered_DifferentKeysRunInParallel;
+const
+  TEST_KIND = 9106;
+var
+  LPool: TCommonThreadPool;
+  LAdapter: TCoroThreadPoolAdapter;
+  LSched: TCoroScheduler;
+  LEndpoint: TCoroPostEndpoint;
+  LBothEvent: TEvent;
+  LEntered, LMaxEntered: Integer;
+  LCtx: TBarrierWorkCtx;
+  LFrames: array[0..1] of TPoolWaitFrame;
+  LFutures: array[0..1] of TCoroFuture;
+  I, LDone, LSpin: Integer;
+begin
+  LEntered := 0;
+  LMaxEntered := 0;
+  LBothEvent := TEvent.Create(nil, True, False, '');
+  LCtx.Entered := @LEntered;
+  LCtx.MaxEntered := @LMaxEntered;
+  LCtx.BothEntered := LBothEvent;
+
+  LPool := TCommonThreadPool.Create(2);
+  LSched := TCoroScheduler.Create;
+  LEndpoint := TCoroPostEndpoint.Create(LSched);
+  LAdapter := TCoroThreadPoolAdapter.Create(LPool, TEST_KIND, 45);
+  try
+    LAdapter.RegisterKind('CoroTestOrderedPar', 2, 0, 0, 0);
+    for I := 0 to 1 do
+    begin
+      FillChar(LFrames[I], SizeOf(LFrames[I]), 0);
+      LFrames[I].Scheduler := LSched;
+      LFutures[I] := TCoroFuture.Create;
+      LSched.Spawn(@LFrames[I], PoolWaitResume, nil);
+    end;
+    LSched.Poll(4, 0);
+
+    // Distinct keys must run simultaneously on the 2-worker pool.
+    LAdapter.SubmitOrdered(LEndpoint, LFutures[0], LFrames[0].Token, UIntPtr(1),
+      BarrierWorkProc, @LCtx);
+    LAdapter.SubmitOrdered(LEndpoint, LFutures[1], LFrames[1].Token, UIntPtr(2),
+      BarrierWorkProc, @LCtx);
+
+    LSpin := 0;
+    repeat
+      LSched.Poll(4, 0);
+      LDone := 0;
+      for I := 0 to 1 do
+        if LFrames[I].WakeCount = 1 then
+          Inc(LDone);
+      if LDone < 2 then
+      begin
+        Sleep(1);
+        Inc(LSpin);
+      end;
+    until (LDone = 2) or (LSpin > 5000);
+
+    Check(LDone = 2, 'Both distinct-key ordered tasks must finish');
+    Check(LMaxEntered = 2, Format('Distinct keys must run in parallel, got max=%d', [LMaxEntered]));
+    LFutures[0].Release;
+    LFutures[1].Release;
+  finally
+    LAdapter.Free;
+    LPool.Stop(True);
+    LPool.Free;
+    LEndpoint.Detach;
+    LEndpoint.Release;
+    LSched.Free;
+    LBothEvent.Free;
+  end;
+end;
+
+type
+  THoldWorkCtx = record
+    Started: TEvent;
+    Proceed: TEvent;
+  end;
+  PHoldWorkCtx = ^THoldWorkCtx;
+
+procedure HoldWorkProc(AWorkCtx: Pointer; out APayload: Pointer;
+  out ARelease: TCoroPayloadRelease);
+var
+  LCtx: PHoldWorkCtx;
+begin
+  LCtx := PHoldWorkCtx(AWorkCtx);
+  LCtx^.Started.SetEvent;
+  LCtx^.Proceed.WaitFor(3000);
+  APayload := nil;
+  ARelease := nil;
+end;
+
+procedure ThreadPool_SubmitOrdered_CancelQueuedReleasesAll;
+const
+  TEST_KIND = 9107;
+var
+  LPool: TCommonThreadPool;
+  LAdapter: TCoroThreadPoolAdapter;
+  LSched: TCoroScheduler;
+  LEndpoint: TCoroPostEndpoint;
+  LStarted, LProceed: TEvent;
+  LHoldCtx: THoldWorkCtx;
+  LFrames: array[0..2] of TPoolWaitFrame;
+  LFutures: array[0..2] of TCoroFuture;
+  I, LCancelled, LSpin: Integer;
+begin
+  GWorkCtxReleases := 0;
+  LStarted := TEvent.Create(nil, True, False, '');
+  LProceed := TEvent.Create(nil, True, False, '');
+  LHoldCtx.Started := LStarted;
+  LHoldCtx.Proceed := LProceed;
+
+  LPool := TCommonThreadPool.Create(2);
+  LSched := TCoroScheduler.Create;
+  LEndpoint := TCoroPostEndpoint.Create(LSched);
+  LAdapter := TCoroThreadPoolAdapter.Create(LPool, TEST_KIND, 46);
+  try
+    LAdapter.RegisterKind('CoroTestOrderedCancel', 2, 0, 0, 0);
+    for I := 0 to 2 do
+    begin
+      FillChar(LFrames[I], SizeOf(LFrames[I]), 0);
+      LFrames[I].Scheduler := LSched;
+      LFutures[I] := TCoroFuture.Create;
+      LSched.Spawn(@LFrames[I], PoolWaitResume, nil);
+    end;
+    LSched.Poll(6, 0);
+
+    // Task 0 holds the lane in flight; tasks 1 and 2 remain queued in the adapter.
+    LAdapter.SubmitOrdered(LEndpoint, LFutures[0], LFrames[0].Token, UIntPtr(1),
+      HoldWorkProc, @LHoldCtx);
+    Check(LStarted.WaitFor(3000) = wrSignaled, 'First ordered task did not start');
+
+    LAdapter.SubmitOrdered(LEndpoint, LFutures[1], LFrames[1].Token, UIntPtr(1),
+      FailingWorkProc, @LHoldCtx, ReleaseWorkCtxCount);
+    LAdapter.SubmitOrdered(LEndpoint, LFutures[2], LFrames[2].Token, UIntPtr(1),
+      FailingWorkProc, @LHoldCtx, ReleaseWorkCtxCount);
+
+    LCancelled := LAdapter.CancelQueuedOrdered;
+    Check(LCancelled = 2, Format('Expected 2 queued tasks cancelled, got %d', [LCancelled]));
+    Check(LFutures[1].Status = fsCancelled, 'Queued task 1 must settle fsCancelled');
+    Check(LFutures[2].Status = fsCancelled, 'Queued task 2 must settle fsCancelled');
+    Check(GWorkCtxReleases = 2, 'Queued task contexts must release exactly once each');
+
+    LProceed.SetEvent;
+    LSpin := 0;
+    while ((LFrames[0].WakeCount = 0) or (LFrames[1].WakeCount = 0) or
+      (LFrames[2].WakeCount = 0)) and (LSpin < 5000) do
+    begin
+      LSched.Poll(10, 0);
+      Sleep(1);
+      Inc(LSpin);
+    end;
+    Check(LFutures[0].Status = fsSucceeded, 'In-flight task 0 must still finish cleanly');
+    Check((LFrames[0].WakeCount = 1) and (LFrames[1].WakeCount = 1) and
+      (LFrames[2].WakeCount = 1), 'All three frames must wake exactly once');
+
+    for I := 0 to 2 do
+      LFutures[I].Release;
+  finally
+    LProceed.SetEvent;
+    LAdapter.Free;
+    LPool.Stop(True);
+    LPool.Free;
+    LEndpoint.Detach;
+    LEndpoint.Release;
+    LSched.Free;
+    LProceed.Free;
+    LStarted.Free;
+  end;
+end;
+
 procedure ThreadPool_DroppedTask_DestructorFallbackSettlesCancelled;
 var
   LSched: TCoroScheduler;
@@ -299,6 +578,12 @@ begin
     ThreadPool_NamedKind_EnforcesKeyMutualExclusion);
   RunTest('ThreadPool_SingleWorkerKind_PreservesStrictFifo',
     ThreadPool_SingleWorkerKind_PreservesStrictFifo);
+  RunTest('ThreadPool_SubmitOrdered_PreservesStrictFifoWithTwoWorkers',
+    ThreadPool_SubmitOrdered_PreservesStrictFifoWithTwoWorkers);
+  RunTest('ThreadPool_SubmitOrdered_DifferentKeysRunInParallel',
+    ThreadPool_SubmitOrdered_DifferentKeysRunInParallel);
+  RunTest('ThreadPool_SubmitOrdered_CancelQueuedReleasesAll',
+    ThreadPool_SubmitOrdered_CancelQueuedReleasesAll);
   RunTest('ThreadPool_DroppedTask_DestructorFallbackSettlesCancelled',
     ThreadPool_DroppedTask_DestructorFallbackSettlesCancelled);
   RunTest('ThreadPool_TaskException_DetachesErrorSnapshot',

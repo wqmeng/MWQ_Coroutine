@@ -355,7 +355,7 @@ Use the existing nonblocking path as the primary baseline. Report only measured 
   - File streams, Windows IOCP (8 concurrent 4 KiB reads), and named-pipe `CancelIoEx` (`tests/integration/Test.Coro.IO.Files.pas`): passed on DCC32, DCC64, and FPC 3.2.2 Win32.
   - Localhost HTTP (`tests/integration/Test.Coro.IO.Http.pas`): Delphi `THTTPClient.Get` / `BeginGet` and FPC `TFPHTTPClient.Get` passed across all targets.
   - SQLite WAL (`tests/integration/Test.Coro.IO.Sqlite.pas`): FireDAC (`SharedCache=False`, `LockingMode=Normal`, `JournalMode=WAL`) and FPC SQLDB (`stoUseImplicit` to enable WAL) passed timeout + delayed commit/rollback with independent verification (1 row on commit, 0 on rollback).
-  - Read-only `MWQ.ThreadPool` adapter (`adapters/MWQ.Coroutine.ThreadPool.pas`, `tests/delphi/Test.Coro.ThreadPool.pas`) and `CrossSocket` loopback echo (`tests/delphi/Test.Coro.CrossSocket.pas`): passed `5/5` on DCC32 and DCC64. Confirmed that `TCommonThreadPool` enforces mutual exclusion per `Task.Key` across multiple workers, whereas strict FIFO requires `MaxWorkers=1` or adapter-side chaining.
+  - Read-only `MWQ.ThreadPool` adapter (`adapters/MWQ.Coroutine.ThreadPool.pas`, `tests/delphi/Test.Coro.ThreadPool.pas`) and `CrossSocket` loopback echo (`tests/delphi/Test.Coro.CrossSocket.pas`): passed `8/8` on DCC32 and DCC64. Confirmed that `TCommonThreadPool` enforces mutual exclusion per `Task.Key` across multiple workers, and added opt-in `SubmitOrdered` (reusable per-key ring-buffer lanes, at most one in-flight task per key) to guarantee strict FIFO per key with cross-key parallelism without modifying `MWQ_ThreadPool`.
 
 ### 10.1 Standalone probes completed during the review
 
