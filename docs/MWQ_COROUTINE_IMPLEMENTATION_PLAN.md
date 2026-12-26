@@ -1,165 +1,181 @@
-# MWQ.Coroutine 通用无栈协程库实施计划
+# MWQ.Coroutine implementation plan for a general-purpose stackless coroutine library
 
-> **当前进度**　已完成设计复核、文档审核与二次复评修订，M1 待启动。第 10.1 节记录的是独立探针结果。
+[Chinese supplement](MWQ_COROUTINE_IMPLEMENTATION_PLAN_CN.md)
+
+> **Status** The design review, documentation review, and second round of revisions are complete. M1 has yet to start. Section 10.1 reports results from standalone probes.
 >
-> **维护约定**　自 2026-12-26 起，协程库的开发进度、验收结果与计划修订统一维护在本仓库的这份文档中。TradeHub 原计划已归档，迁入时的完整原文见提交 `8c4eea1`。
+> **Maintenance** Since 2026-12-26, this English document has been the authoritative record of development progress, acceptance results, and plan revisions in this repository. Keep the Chinese supplement in sync. The original TradeHub plan is archived. Commit `8c4eea1` preserves the full text as imported.
 
-按里程碑推进，按需使用 `executing-plans`。每项先写失败用例，再实现并记录验证结果，验收通过后勾选对应任务。修订计划时，在本仓库的 Git 提交说明中记录原因和影响范围。
+Work through the milestones in order. Use `executing-plans` as needed. For each task, write a failing test first, implement the behavior, and record the verification results. Check off the task once it meets its acceptance criteria. When revising the plan, explain the reason and affected areas in the Git commit message in this repository.
 
-**目标**　在 Delphi 和 Lazarus/FPC 之间共用一套无栈调度内核。应用按需接入线程池、文件、网络和数据库。核心与共同测试可在没有 TradeHub、MWQ_StockPack 和 MWQ_ThreadPool 的环境中独立构建、运行。
+**Goal** Share one stackless scheduler core between Delphi and Lazarus/FPC. Applications can opt into thread pool, file, network, and database integrations. The core and shared tests must build and run independently of TradeHub, MWQ_StockPack, and MWQ_ThreadPool.
 
-**架构**　每个调度器由一个所属线程驱动。外部执行器通过适配器接收工作，完成后向所属调度器投递事件。第二阶段根据真实业务需求，把受限的 Pascal 协程语法转换成同一套运行库可执行的状态机。
+**Architecture** Each scheduler runs on one owner thread. External executors receive work through adapters and post events back to the owner scheduler on completion. In phase two, use real application needs to define a subset of Pascal coroutine syntax and translate it into state machines for the same runtime.
 
-**验证基线**　Delphi 13 DCC32 / DCC64 37.0、FPC 3.2.2 Win32 Delphi 模式。核心测试使用普通 Pascal 断言。Lazarus IDE、其他目标平台、可选适配器和宿主集成分别验收。
+**Verification baseline** Target Delphi 13 DCC32 / DCC64 37.0 and FPC 3.2.2 Win32 in Delphi mode. Core tests use ordinary Pascal assertions. Verify the Lazarus IDE, other target platforms, optional adapters, and host integrations separately.
 
 ---
 
-## 1. 交付顺序与退出条件
+## 1. Delivery sequence and exit criteria
 
-| 阶段 | 交付 | 进入下一步的条件 |
+| Phase and milestone | Deliverable | Criteria for proceeding |
 |---|---|---|
-| 第一阶段 M1 | 单线程调度、帧、句柄、定时器、模拟时钟 | 三个编译目标都能运行相同测试，过期唤醒无效，资源只释放一次 |
-| 第一阶段 M2 | Future、组合等待、超时、取消、错误传播 | 任意完成顺序下，每次等待只恢复一次，每个任务只有一个终态 |
-| 第一阶段 M3 | 跨线程投递、I/O 接入约束、停机和统计，单独验证可选线程池适配器 | 阻塞任务不拖停调度，拒绝入队、取消、清队及迟到回调都能收尾 |
-| 第一阶段 M4 | TradeHub 宿主试点，验证数据就绪等待及完整策略任务接入 | 同一批沙箱数据逐事件对照一致，且能安全切回旧路径 |
-| 第一阶段 M5 | 性能评估及按需优化 | 记录延迟、占用和吞吐量，只有可复现的瓶颈才引入复杂内存池 |
-| 第二阶段 M6 | 可选的 Pascal 源码转换器 | 生成代码与手写状态机的事件轨迹一致，错误可定位到源文件 |
+| Phase 1, M1 | Single-threaded scheduling, frames, handles, timers, and a simulated clock | All three targets run the same tests. Stale wakeups have no effect. Each resource is released exactly once. |
+| Phase 1, M2 | Futures, combined waits, timeouts, cancellation, and error propagation | For every completion order, each wait resumes only once and each task reaches exactly one terminal state. |
+| Phase 1, M3 | Cross-thread posting, I/O integration rules, shutdown, and statistics. Verify the optional thread pool adapter separately. | Blocking work leaves the scheduler responsive. Rejected submissions, cancellations, queue drains, and late callbacks all have cleanup paths. |
+| Phase 1, M4 | TradeHub pilot covering data readiness waits and complete strategy tasks | Event-by-event comparisons match on the same sandbox data, and the host can safely revert to the original path. |
+| Phase 1, M5 | Performance evaluation and targeted optimization | Record latency, resource use, and throughput. Introduce more complex memory pools only for reproducible bottlenecks. |
+| Phase 2, M6 | Optional Pascal source translator | Generated code and handwritten state machines produce identical event traces. Diagnostics identify the original source locations. |
 
-**第一阶段可以独立交付。** 先完成可复用运行库和一条真实业务路径。第一版不做有栈切换、工作窃取、通用协程局部变量字典、DWScript 内核改造或脚本替换。只要手写状态机易于维护，就可以暂缓 M6。
+**Phase one can ship independently.** First deliver the reusable runtime and one real application workflow. The first release excludes stackful context switching, work stealing, a general-purpose coroutine-local dictionary, changes to DWScript internals, and script replacement. Defer M6 while handwritten state machines remain easy to maintain.
 
-## 2. TradeHub 试点与可选适配器的接入约束
+## 2. Integration constraints for the TradeHub pilot and optional adapters
 
-TradeHub 是首个宿主试点。该试点通过 `MWQ.ThreadPool` 执行完整业务任务，保留现有 DWScript 脚本、策略执行顺序、资金和持仓语义，使用宿主的 DUnitX 工程验收。试点涉及的股票、账户、回放和界面规则由宿主实现。
+TradeHub is the first pilot host. It runs complete application tasks through `MWQ.ThreadPool` and preserves existing DWScript scripts, strategy execution order, and cash and position semantics. Use the host's DUnitX project for acceptance tests. The host implements all pilot rules concerning symbols, accounts, replay, and the user interface.
 
-核查基线原为 TradeHub `75a1246`、MWQ_StockPack `8a20706` 和 MWQ_ThreadPool `26066d9`；2026-12-26 文档审核时仓库当前 HEAD 为 TradeHub `98aaf83`、MWQ_StockPack `9b124df`、MWQ_ThreadPool `26066d9`、MWQ_MiscPack `5c48fcd`（已复核 `FMX.SymbolProvider.pas` 第 7.1 节行号与 `MWQ.ThreadPool.Common.pas`）。下表的行号用于定位当时的源码，实施前按符号复核当前分支。
+The original review used TradeHub `75a1246`, MWQ_StockPack `8a20706`, and MWQ_ThreadPool `26066d9`. At the 2026-12-26 documentation review, the repository heads were TradeHub `98aaf83`, MWQ_StockPack `9b124df`, MWQ_ThreadPool `26066d9`, and MWQ_MiscPack `5c48fcd`. The review rechecked the `FMX.SymbolProvider.pas` line references in section 7.1 and the behavior of `MWQ.ThreadPool.Common.pas`. The line numbers below refer to those revisions. Locate each symbol on the current branch before implementation.
 
-| 仓库与源码位置 | 已核对的行为 | 实施约束 |
+| Repository and source location | Verified behavior | Implementation constraint |
 |---|---|---|
-| MWQ_StockPack `src/Client/MWQ.Client.TaskKinds.pas` 396–529、855–870 | 客户端按 `ASymbolKey` 串行排队。实时 300 的上限为 8，模拟 301 的上限为 1 | 保留同一股票对象的 FIFO 及任务配额。组合回测另有任务类型 310 |
-| MWQ_StockPack `src/View/FMX.SymbolProvider.pas` 9220–9253、9820 起 | 入队键为 `UIntPtr(ASymbolItem)`。执行前取得股票租约及 Provider、Market 访问权，`DoApplyStrategy` 遍历策略 | 同一股票上的不同策略仍须按原顺序执行。不要把业务索引 `SymbolID + StrategyID` 直接改作并发键 |
-| MWQ_StockPack `src/Script/MWQ.Script.EvaluatorBase.pas` 172–237 | `GCurrentScriptEvaluationFrame` 为 `threadvar`，进入和退出时维护帧链 | `BeginEvaluation` 到 `EndEvaluation` 期间保持同一工作线程，禁止挂起 |
-| MWQ_StockPack `src/Script/MWQ.Script.EvaluatorDWScript.pas` 1417–1514 | `EvaluateBooleanCompiled` 同步执行 `BeginProgram → Eval → EndProgram` | 保持现有脚本入口、异常路径和执行器清理顺序 |
-| MWQ_StockPack `src/Strategy/FMX.TradeExpression.pas` 770–784、3103–3236 | `GetThreadExecutionState` 按线程 ID 取状态。求值后还回写仓位限制、信号时间、交易原因、回测数据及模拟成交价 | 在原任务内完成回写和临时资源回收。只跨线程传递 `Eval:Boolean` 会遗漏这些信息 |
-| MWQ_ThreadPool `src/MWQ.ThreadPool.Common.pas` 693–748、1055–1079、1457–1476 | 非零 `Task.Key` 加互斥锁。`FSuccess := FFunc()` 表示工作是否成功。Worker 循环（700–728）在持有键锁期间同步执行 `Sleep(BackoffMs(LRetry))` 重试；736 行在 `trFailed` 时仍递增 `Completed`；738 行 `DoTaskFinished` 早于 `LeaveKey`（742）、`Task.Cleanup`（744）与 `LeaveKind`（748）触发 | 任务成功与策略信号分开传递；适配器默认 `CanRetry = False`（退避交回协程定时器）；成败统计以适配器自身终态为准。完成回调只投递消息，不内联恢复协程，且同键/同配额立即再提交要容忍旧锁与配额释放窗口 |
-| 同一单元 1201–1216、1250–1301、1370–1400、2123–2156、2198–2254 | 暂停接收时 `Enqueue`（1257）直接返回，限流且 `FDropTaskOnThrottle` 为真时（1294–1299）静默丢弃；停机时 `DoTaskFinished`（1210）直接返回。`_Stop(Wait)`（2198–2254）仅在 `Wait=True` 时等待 Worker 并清空 `FQueues` / `FQuotaQueues`（且在持有 `FQueueLocks[P]` / `FQuotaCS` 期间释放任务接口），而 `Wait=False` 仍会置 `FStopped := True`，导致后续再次调用 `Stop(True)` 直接退出。`_CancelByOwner`（2123–2156）仅遍历 `FQueues`，不遍历 `FQuotaQueues` | `EnqueueProc` 返回不能证明任务已被接收。适配器禁止依赖 `Stop(False)`、`CancelByOwner` 或任务析构证明所有请求已退出，须维护独立在途跟踪表；析构兜底不得同步进入 Scheduler 或再次获取线程池锁 |
+| MWQ_StockPack `src/Client/MWQ.Client.TaskKinds.pas` 396–529, 855–870 | The client serializes work by `ASymbolKey`. Live task type 300 has a limit of 8 workers and simulation type 301 has a limit of 1. | Preserve FIFO order for each symbol object and the task quotas. Portfolio backtests use a separate task type, 310. |
+| MWQ_StockPack `src/View/FMX.SymbolProvider.pas` 9220–9253, 9820 onward | The queue key is `UIntPtr(ASymbolItem)`. The task obtains a symbol lease and access to Provider and Market before execution. `DoApplyStrategy` iterates over the strategies. | Preserve the original order of strategies for the same symbol. Do not substitute the business index `SymbolID + StrategyID` for the concurrency key. |
+| MWQ_StockPack `src/Script/MWQ.Script.EvaluatorBase.pas` 172–237 | `GCurrentScriptEvaluationFrame` is a `threadvar`. Entry and exit maintain a chain of frames. | Stay on the same worker thread from `BeginEvaluation` through `EndEvaluation`. Never suspend in this interval. |
+| MWQ_StockPack `src/Script/MWQ.Script.EvaluatorDWScript.pas` 1417–1514 | `EvaluateBooleanCompiled` runs `BeginProgram → Eval → EndProgram` synchronously. | Preserve the script entry point, exception paths, and executor cleanup order. |
+| MWQ_StockPack `src/Strategy/FMX.TradeExpression.pas` 770–784, 3103–3236 | `GetThreadExecutionState` retrieves state by thread ID. Evaluation also writes back position limits, signal times, trade reasons, backtest data, and simulated fill prices. | Complete the writeback and release temporary resources inside the original task. Passing only `Eval:Boolean` across threads would lose this information. |
+| MWQ_ThreadPool `src/MWQ.ThreadPool.Common.pas` 693–748, 1055–1079, 1457–1476 | The pool takes a mutex for any nonzero `Task.Key`. `FSuccess := FFunc()` records whether the work succeeded. The worker loop (700–728) calls `Sleep(BackoffMs(LRetry))` synchronously while holding the key lock during retries. Line 736 increments `Completed` even on `trFailed`. Line 738 calls `DoTaskFinished` before `LeaveKey` (742), `Task.Cleanup` (744), and `LeaveKind` (748). | Report task success and strategy signals separately. Default to `CanRetry = False` in the adapter and use coroutine timers for backoff. Derive success and failure counts from the adapter's own terminal states. Completion callbacks only post messages. Never resume a coroutine inline. Immediate resubmission under the same key or quota must tolerate the interval before the previous lock and quota are released. |
+| Same unit, 1201–1216, 1250–1301, 1370–1400, 2123–2156, 2198–2254 | `Enqueue` (1257) returns immediately while submissions are paused. When throttled with `FDropTaskOnThrottle` enabled (1294–1299), it silently drops the task. `DoTaskFinished` (1210) returns immediately during shutdown. `_Stop(Wait)` (2198–2254) waits for workers and drains `FQueues` / `FQuotaQueues` only with `Wait=True`. It releases task interfaces while holding `FQueueLocks[P]` / `FQuotaCS`. With `Wait=False` it still sets `FStopped := True`, so a later `Stop(True)` returns immediately. `_CancelByOwner` (2123–2156) scans `FQueues` only and skips `FQuotaQueues`. | A return from `EnqueueProc` does not establish acceptance. Track in-flight requests independently. Never use `Stop(False)`, `CancelByOwner`, or task destruction as proof that all requests have exited. Fallback cleanup in a destructor must never enter the scheduler synchronously or reacquire a pool lock. |
 
-以下资料位于外部 TradeHub 仓库。两个仓库放在同一父目录时，可直接打开 [DWScript 交易脚本指南](../../TradeHub/client/docs/dwscript-trading-script-guide.md)、[沙箱数据库隔离](../../TradeHub/client/docs/sandbox-database-isolation.md)、[TradeHub MCP 接口](../../TradeHub/client/docs/tradehub-mcp.md) 和 [Bar 缓存与生命周期](../../TradeHub/docs/BAR_CACHE_AND_DATA_LIFECYCLE_PLAN.md)。
+The following documents live in the external TradeHub repository. When the repositories share a parent directory, these links open the [DWScript trading script guide](../../TradeHub/client/docs/dwscript-trading-script-guide.md), [sandbox database isolation guide](../../TradeHub/client/docs/sandbox-database-isolation.md), [TradeHub MCP interface](../../TradeHub/client/docs/tradehub-mcp.md), and [bar cache and lifecycle plan](../../TradeHub/docs/BAR_CACHE_AND_DATA_LIFECYCLE_PLAN.md).
 
-## 3. 模块边界与执行路径
+## 3. Module boundaries and execution flow
 
-以下路径均相对于 `MWQ_Coroutine` 仓库根目录。通用库不反向引用 TradeHub 或 StockPack。宿主代码留在对应项目中。
+All paths below are relative to the `MWQ_Coroutine` repository root. Keep the general-purpose library independent of TradeHub and StockPack. Host code stays in its own project.
 
-| 路径（相对 MWQ_Coroutine） | 职责 |
+| Path relative to MWQ_Coroutine | Responsibility |
 |---|---|
-| `src/MWQ.Coroutine.Types.pas`、`src/MWQ.Coroutine.Core.pas` | 句柄、等待令牌、状态、帧所有权、恢复与释放 |
-| `src/MWQ.Coroutine.Scheduler.pas`、`src/MWQ.Coroutine.Timer.pas`、`src/MWQ.Coroutine.Clock.pas` | 就绪环形队列、定时最小堆、时钟和单步调度 |
-| `src/MWQ.Coroutine.Event.pas`、`src/MWQ.Coroutine.Future.pas`、`src/MWQ.Coroutine.Cancel.pas` | 事件订阅、结果生命周期、等待竞争和取消 |
-| `src/MWQ.Coroutine.Inbox.pas`、`src/MWQ.Coroutine.Stats.pas` | 跨线程收件队列、只读统计快照 |
-| `adapters/MWQ.Coroutine.ThreadPool.pas` | Delphi 专用适配器，绑定现有命名任务、配额、租约及完成事件 |
-| `tests/CoroTests.dpr`、`tests/common/`、`tests/delphi/` | 跨编译器控制台入口、共同测试、线程池集成测试 |
-| `compiler/MWQ.Coroutine.Compiler.dpr`、`compiler/tests/` | M6 才创建的独立转换工具及样例 |
+| `src/MWQ.Coroutine.Types.pas`, `src/MWQ.Coroutine.Core.pas` | Handles, wait tokens, state, frame ownership, resumption, and release |
+| `src/MWQ.Coroutine.Scheduler.pas`, `src/MWQ.Coroutine.Timer.pas`, `src/MWQ.Coroutine.Clock.pas` | Ready ring buffer, timer min-heap, clocks, and single-step scheduling |
+| `src/MWQ.Coroutine.Event.pas`, `src/MWQ.Coroutine.Future.pas`, `src/MWQ.Coroutine.Cancel.pas` | Event subscriptions, result lifetime, competing wakeups, and cancellation |
+| `src/MWQ.Coroutine.Inbox.pas`, `src/MWQ.Coroutine.Stats.pas` | Cross-thread inbox and read-only statistics snapshots |
+| `adapters/MWQ.Coroutine.ThreadPool.pas` | Delphi-only adapter for existing named tasks, quotas, leases, and completion events |
+| `tests/CoroTests.dpr`, `tests/common/`, `tests/delphi/` | Cross-compiler console entry point, shared tests, and thread pool integration tests |
+| `compiler/MWQ.Coroutine.Compiler.dpr`, `compiler/tests/` | Standalone translator and examples to be created in M6 |
 
-核心仅使用两套编译器共用的 Pascal 语法、RTL、普通函数指针或 `of object`。核心不依赖 Spring、LogBridge、匿名方法、DWScript、界面框架、系统 Fiber 或汇编。FPC 先用同步假执行器验证接口，按实际需要另接工作线程后端。
+Limit the core to Pascal syntax and RTL facilities common to both compilers, ordinary function pointers, and `of object` methods. Keep it independent of Spring, LogBridge, anonymous methods, DWScript, UI frameworks, operating system fibers, and assembly. On FPC, verify the interface with a synchronous fake executor first. Add a worker-thread backend as needed.
 
-下图以 TradeHub 为例，展示可选线程池适配器如何把完成消息送回调度器。
+The TradeHub example shows how the optional thread pool adapter returns completion messages to the scheduler.
 
 ```text
-行情、数据到达、取消、定时器
+Market updates, data arrival, cancellations, timers
              ↓
-     所属 Scheduler ──── 短步骤 Resume，注册下一次等待
+     Owner scheduler ──── Run a short Resume step and register the next wait
              ↓
-     原有按股票排队入口 ── MWQ.ThreadPool 的已注册任务类型
+     Existing per-symbol queue ── Registered MWQ.ThreadPool task type
              ↓
-     工作线程执行完整策略任务
-     获取使用权 → DoApplyStrategy → 脚本求值及业务回写 → 按原顺序清理
+     Worker runs the complete strategy task
+     Acquire access → DoApplyStrategy → Evaluate script and write back results → Clean up in original order
              ↓
-     投递完成消息 → Inbox → 所属 Scheduler 验证令牌 → ReadyQueue
+     Post completion → Inbox → Owner scheduler validates the token → ReadyQueue
 ```
 
-- **单一写入者**　只有所属线程修改 Frame、状态、队列、定时堆和等待表。MPSC 表示多生产者、单消费者，第一版可用短锁保护收件队列。锁内不调用用户代码，不析构业务对象。
-- **协作式调度**　一次 `Resume` 只运行到下一个显式暂停点或终态。`Yield` 和 `Sleep(0)` 排到队尾，子任务完成也经队列恢复父任务，避免递归调用。调度预算只能在步骤之间生效。
-- **跨线程边界**　工作线程携带稳定的请求标识、必要的输入及租约。禁止持有业务锁、`Task.Key` 或行情读锁同步等待另一个任务。界面操作交回主线程，指标读取遵循现有 Snap 切换。
-- **顺序边界**　复用现有股票 FIFO 时，由原入口派发任务一次。禁止在已持有同键的任务内再提交同键工作并等待，也不要让两套队列分别放行同一股票的下一笔任务。
+- **Single writer** Only the owner thread may change frames, state, queues, the timer heap, and the wait table. MPSC means multiple producers and a single consumer. The first implementation may hold a lock briefly to protect the inbox. Never call user code or destroy application objects under that lock.
+- **Cooperative scheduling** Each `Resume` runs until the next explicit suspension point or terminal state. Append `Yield` and `Sleep(0)` to the queue tail. When a child completes, resume the parent through the queue to avoid recursion. Scheduling budgets take effect only between steps.
+- **Thread boundaries** Workers carry stable request IDs, required inputs, and leases. Never wait synchronously for another task while holding an application lock, a `Task.Key` lock, or a market data read lock. Return UI operations to the main thread and use the existing Snap switching mechanism for indicator reads.
+- **Ordering** When reusing the per-symbol FIFO, dispatch each task once through its original entry point. A task holding a key must never submit work under the same key and wait for it. Never let two queues independently release the next task for the same symbol.
 
-### 3.1 按调用方式选择 I/O 接入路径
+### 3.1 Choose the I/O integration path by call behavior
 
-无栈协程只能在显式暂停点让出线程。同步调用即使返回值包装成 Future，仍会占用执行它的线程。
-先查清借用资源、提交、取结果和释放各步是否会阻塞，再选择下表中的路径。
-M3 只实现共用的投递与收尾机制。具体适配器随业务接入，核心不依赖网络库、数据库驱动或平台 API。
+Stackless coroutines can yield the thread only at explicit suspension points. Wrapping a synchronous call's result in a Future still occupies the thread that executes the call.
+Check whether acquiring a resource, submitting work, fetching results, or releasing the resource can block before selecting a path below.
+For I/O, M3 implements only shared posting and cleanup mechanisms. Add specific adapters as applications need them. The core must remain independent of networking libraries, database drivers, and platform APIs.
 
-| 场景 | 首选路径 | 资源与并发约束 |
+| Scenario | Preferred approach | Resource and concurrency constraints |
 |---|---|---|
-| 文件与压缩 | `TFileStream`、`TBufferedFileStream`、`TFile` 及压缩流交给有并发上限的工作任务 | 打开、读写、刷新、关闭均在任务内完成。大文件分块并限制在途字节数，内存映射也可能因缺页停顿 |
-| 内存流 | 独占的 `TMemoryStream`、`TBytesStream` 只在调度线程做短操作 | 不在共享流的 `Seek` 与读写之间挂起。并发读取用独立流或明确偏移量的读取接口，保留原 `TStream` 同步语义 |
-| 同步 HTTP | Indy `TIdHTTP.Get`、`THTTPClient.Get`、FPC `TFPHTTPClient.Get` 由工作线程执行 | 客户端借用、请求、读取响应和归还在同一任务内。池满时调度器仍能运行 |
-| 事件式网络 | CrossSocket、`THTTPClient.BeginGet` 等通过回调投递完成事件 | 接收数据在回调返回前复制或取得所有权。按接口约定保活借出的流和发送缓冲。发送成功与对端业务确认分别记录 |
-| 同步数据库 | FireDAC、FPC SQLDB 等同步调用由 Repository 在一个工作任务内完成借连接、查询、取数、提交或回滚、归还 | 独占本次连接及关联查询，事务内不挂起。返回脱离连接的结果快照或有界批次，禁止跨线程传递活动数据集 |
-| 可选异步后端 | 按需评估 Windows IOCP、FireDAC `amAsync` 或数据库驱动的非阻塞接口 | 每个在途文件请求独占 `OVERLAPPED` 和缓冲区。FireDAC 并行查询使用独立连接，验证取数、错误通知和宿主主线程的同步处理 |
+| Files and compression | Run `TFileStream`, `TBufferedFileStream`, `TFile`, and compression streams in worker tasks with bounded concurrency. | Open, read, write, flush, and close inside the task. Process large files in chunks and cap bytes in flight. Page faults can stall memory-mapped access too. |
+| Memory streams | Limit work on the scheduler thread to short operations on exclusively owned `TMemoryStream` and `TBytesStream` instances. | Never suspend between `Seek` and a read or write on a shared stream. For concurrent reads, use independent streams or an API that takes an explicit offset. Preserve synchronous `TStream` semantics. |
+| Synchronous HTTP | Run Indy's `TIdHTTP.Get`, `THTTPClient.Get`, and FPC's `TFPHTTPClient.Get` on worker threads. | Borrow the client, submit the request, read the response, and return the client in the same task. The scheduler must remain responsive when the pool is exhausted. |
+| Event-driven networking | Use callbacks from CrossSocket, `THTTPClient.BeginGet`, and similar APIs to post completion events. | Copy received data or take ownership before the callback returns. Keep borrowed streams and send buffers alive for the required lifetime. Record successful transmission and application-level acknowledgment from the peer separately. |
+| Synchronous databases | For synchronous FireDAC, FPC SQLDB, and similar calls, use a repository to borrow a connection, execute the query, fetch data, commit or roll back, and return the connection in one worker task. | Reserve the connection and associated queries exclusively for this task. Never suspend during a transaction. Return detached result snapshots or bounded batches. Never pass live datasets between threads. |
+| Optional asynchronous backends | Evaluate Windows IOCP, FireDAC `amAsync`, or a database driver's nonblocking API as needed. | Give each in-flight file request its own `OVERLAPPED` structure and buffer. Use separate connections for parallel FireDAC queries. Verify fetching, error notifications, and synchronization on the host's main thread. |
 
-**其他库按同一规则评估。** ZeosLib、mORMot2 的同步数据库接口优先复用连接管理和工作线程。
-PostgreSQL、MySQL、Firebird 按实际驱动及版本核对异步能力，分别测试连接、执行、取数和取消。
-这些候选库尚未纳入第 10.1 节的运行验证。
+**Other libraries** Apply the same criteria. For synchronous database APIs in ZeosLib and mORMot2, favor existing connection management and worker threads.
+For PostgreSQL, MySQL, and Firebird, check the actual driver and version for asynchronous capabilities. Test connection, execution, fetching, and cancellation separately.
+The runtime probes in section 10.1 have yet to cover these candidates.
 
-**线程锁的使用范围。** 保留第三方库内部的锁。业务代码持有 `TCriticalSection`、
-`TMonitor` 或读写锁时，禁止执行 `Await`、`Yield` 或返回挂起状态。同一线程上的其他协程
-可能重入递归锁，也可能被非递归锁阻塞。需要跨暂停点串行时，优先使用所属调度器的排队机制。
-禁止在 `Resume` 内用 `TThread.Sleep`、阻塞式 `WaitFor` 或 `Acquire` 等待资源。
+**Lock scope** Preserve locks inside third-party libraries. While application code holds a `TCriticalSection`,
+`TMonitor`, or reader-writer lock, it must never call `Await` or `Yield` or return a suspended state. Other coroutines on the same thread
+could reenter a recursive lock or block on a nonrecursive lock. To serialize work across suspension points, prefer the owner scheduler's queue.
+Never use `TThread.Sleep`, a blocking `WaitFor`, or `Acquire` to wait for resources inside `Resume`.
 
-**TradeHub 接入点。** 以下为 I/O 复核时的版本。沿用原有任务及资源管理入口，避免重复排队。
+**TradeHub integration points** The revisions below were examined during the I/O review. Reuse the existing task and resource management entry points to avoid queuing work twice.
 
-| 源码位置 | 已核对的行为与接入要求 |
+| Source location | Verified behavior and integration requirements |
 |---|---|
-| MWQ_MiscPack `5c48fcd`，`src/Pool/MWQ.Pool.HttpClientPool.pas` 134–150 | `Acquire` 先调用 `FSemaphore.Acquire`。即使后续使用异步 HTTP，也要把可能阻塞的借用移出调度线程 |
-| MWQ_StockPack `9b124df`，`src/DB/MWQ.DB.ConnCache.SQLite.pas` 303–325、516–574 | 已启用 WAL 和 `BusyTimeout=5000`。写连接被占用时，缓存另有 `Sleep(1)` 重试循环，驱动超时不限制该循环。SQLite 通过 Repository 访问，同一库串行写入 |
-| 同版 `src/Client/MWQ.Client.TaskKinds.pas` 564–628、879–894 | 复用 `EnqueueClientDbPersist`（303，最多 1 个工作线程）与 `EnqueueClientDbRead`（309，最多 2 个），用 `AContextLease` 保活任务上下文 |
-| `D:\rad\Delphi-Cross-Socket` 的 `21a0a94`，`Net/LIFECYCLE.md` 8–10、57–73 | 回调可能同步触发或处于接收锁内。保留现有 SlabPool、RingBuffer、SpillRing 和 MarketDataConsumer，优先接入连接、重连、订阅及请求响应，避免逐 Tick 创建 Future |
+| MWQ_MiscPack `5c48fcd`, `src/Pool/MWQ.Pool.HttpClientPool.pas` 134–150 | `Acquire` calls `FSemaphore.Acquire` first. Move potentially blocking client acquisition off the scheduler thread even when the subsequent HTTP request is asynchronous. |
+| MWQ_StockPack `9b124df`, `src/DB/MWQ.DB.ConnCache.SQLite.pas` 303–325, 516–574 | WAL and `BusyTimeout=5000` are enabled. When the write connection is busy, the cache has a separate `Sleep(1)` retry loop that the driver timeout does not bound. Access SQLite through a repository and serialize writes to each database. |
+| Same revision, `src/Client/MWQ.Client.TaskKinds.pas` 564–628, 879–894 | Reuse `EnqueueClientDbPersist` (303, at most 1 worker) and `EnqueueClientDbRead` (309, at most 2 workers). Keep the task context alive with `AContextLease`. |
+| `D:\rad\Delphi-Cross-Socket` at `21a0a94`, `Net/LIFECYCLE.md` 8–10, 57–73 | Callbacks may run synchronously or under the receive lock. Keep the existing SlabPool, RingBuffer, SpillRing, and MarketDataConsumer. Start with connections, reconnections, subscriptions, and request/response handling. Avoid creating a Future for every tick. |
 
-## 4. M1　先跑通一个可重复的暂停与恢复周期
+## 4. M1 — Build a repeatable suspend and resume cycle
 
-**改动范围**　Types、Core、Clock、Timer、Scheduler 和 `tests/common/Test.Coro.Core.pas`。先约定源码契约，字段排列和字节数可随编译目标变化。以下类型是拟议接口。
+**Scope** Types, Core, Clock, Timer, Scheduler, and `tests/common/Test.Coro.Core.pas`. Agree on a source-level contract first. Field layout and byte sizes may vary by target. The following types describe the proposed interface.
 
 ```pascal
 type
+  /// <summary>Identifies a frame in one scheduler. Generation zero is invalid.</summary>
   TCoroHandle = record
     Index: Cardinal;
     Generation: Cardinal;
   end;
 
+  /// <summary>Distinguishes successive waits on the same frame.</summary>
   TCoroWaitToken = record
     Handle: TCoroHandle;
     WaitSequence: UInt64;
   end;
 
+  /// <summary>Describes how a single resume step ended.</summary>
   TCoroStep = (crYielded, crSuspended, crCompleted, crFailed, crCancelled);
+  /// <summary>Tracks the outcome of the underlying operation.</summary>
   TCoroFutureStatus = (fsPending, fsSucceeded, fsFailed, fsCancelled);
+  /// <summary>Identifies what ended the wait, independent of the operation outcome.</summary>
   TCoroWaitResult = (wrCompleted, wrTimeout, wrCancelled);
+  /// <summary>Borrowed only for the duration of a Resume call.</summary>
   PCoroContext = ^TCoroContext;
+  /// <summary>Exposes the current wait token and cancellation state to the frame.</summary>
   TCoroContext = record
     Handle: TCoroHandle;
     WaitSequence: UInt64;
     CancelRequested: Boolean;
-    UserData: Pointer; // 供调度器/适配器透传，不指向易失栈内存
+    UserData: Pointer; // Passed through by the scheduler or adapter. Never point to transient stack storage.
   end;
+  /// <summary>Runs one step until the frame yields, suspends, or finishes.</summary>
   TCoroResume = function(AFrame: Pointer; ACtx: PCoroContext): TCoroStep;
+  /// <summary>Releases the resources assigned to this frame exactly once.</summary>
   TCoroFinalize = procedure(AFrame: Pointer);
 ```
 
-`TCoroHandle` 以 `Generation = 0` 保留为无效句柄哨兵，首次分配从 `1` 开始，避免零初始化记录误中槽位 `0`。`TCoroHandle` 只在所属 Scheduler 内有效。跨线程消息还要持有指向该调度器的有效投递端点。业务字段归具体 Frame 所有，调度器持有状态、取消标志、等待序号、回调及 Frame 指针。父子关联使用受校验的句柄。
+Reserve `Generation = 0` as the invalid sentinel for `TCoroHandle`. Start the first generation at `1` so a zero-initialized record cannot accidentally match slot `0`. A `TCoroHandle` is valid only within its owner scheduler. Cross-thread messages must also hold a valid posting endpoint for that scheduler. Each concrete frame owns its application fields. The scheduler holds the state, cancellation flag, wait sequence, callbacks, and frame pointer. Use validated handles for parent-child associations.
 
-`TCoroContext`（`ACtx`）仅在本次 `Resume` 调用期间有效：`Handle`、`WaitSequence` 由 Scheduler 维护，`CancelRequested` 对业务侧只读，`UserData` 须明确所有者及释放责任。跨线程任务与异步回调禁止保存 `ACtx` 指针，只允许携带稳定令牌与资源租约。因单线程 Scheduler 在当前 `Resume` 退出前无法处理 Inbox 中的取消请求，长循环必须主动 `Yield` / 挂起让出，不能仅轮询静态 `CancelRequested` 期望实时取消。
+A `TCoroContext` (`ACtx`) is valid only during the current `Resume` call. The scheduler maintains `Handle` and `WaitSequence`. Application code has read-only access to `CancelRequested`. Specify who owns and releases `UserData`. Cross-thread tasks and asynchronous callbacks must never retain an `ACtx` pointer. They may carry only stable tokens and resource leases. A single-threaded scheduler cannot process cancellation requests from the inbox until the current `Resume` returns. Long loops must explicitly call `Yield` or suspend. Polling the unchanged `CancelRequested` flag alone cannot provide immediate cancellation.
 
-- [ ] **约定驱动循环与返回值契约。** Scheduler 暴露单线程非重入的 `Poll(AMaxSteps, AMaxBudgetMs): Integer`，对 Inbox、到期定时器和 ReadyQueue 分别做有限批次处理并共享预算（防止高频 Inbox 投递饿死定时器或就绪队列）。返回契约如下：`ReadyQueue` 非空、`Inbox` 尚有待处理事件、存在已到期实时定时器，或预算耗尽且仍有工作时，**必须返回 `0`**；仅当上述均为空且存在未来到期的实时定时器时，返回距离到期的毫秒数（模拟时钟不驱动 OS 线程休眠）；完全空闲且无实时定时器时返回 `-1`。
-- [ ] **约定防重入与防丢失唤醒。** `Wakeup` 仅负责向宿主请求安排下一轮 `Poll`，**禁止在 `Wakeup` 内直接执行 `Poll`**，且不得在持锁状态下调用。禁止依赖 `TThread.Queue` / `ForceQueue` 必然异步延迟执行（Delphi 主线程调用 `Queue` 会同步执行；FPC 3.2.2 在 `IsMultiThread=False` 时即使 `ForceQueue` 也可能同步执行）。Windows、FMX、VCL、Lazarus 各自实现宿主唤醒适配器。配合原子待处理标志（如 `FWakePending`）与 `FInDispatch` 防重入：调度中收到唤醒须保留标志，且 `Poll` 退出前必须复查 `Inbox` / `ReadyQueue` / 到期定时器，避免唤醒丢失。
-- [ ] **先做跨编译器测试入口。** `tests/CoroTests.dpr` 调用共同测试。断言失败返回非零退出码，测试入口记录所运行的用例与结果。故意让一条断言失败，验证三个目标都能报告失败，再接入下面的用例。
-- [ ] **建立帧生命周期。** 先测接口析构计数，再实现带类型的分配与回收。第一版优先 `New/Dispose`。使用原始内存时按 `GetMem → Initialize(P^) → 写入字段 → Finalize(P^) → FreeMem` 成对处理。显式初始化普通字段。释放回调只负责约定范围内的资源，不能再对同一托管字段重复释放。
-- [ ] **实现单步状态转换与异常兜底。** `Ready → Running → Ready / Waiting / Completed / Failed / Cancelled`。挂起前登记等待，恢复前解除对应订阅。Scheduler 在调用 `Resume` 外层捕获未处理异常，记录错误快照，清理该帧已登记的定时器与事件订阅，并转入 `crFailed`（禁止帧滞留 `Running`）。终态不得重新入队。活跃 Frame 不按值复制，不放进会搬迁元素的数组后长期外借指针。
-- [ ] **实现两级过期检查。** 槽位复用递增 `Generation`（从 `1` 开始，`0` 为无效哨兵），同一帧每次新等待递增 `WaitSequence`。所有竞争同一次等待的事件共用该序号。在所属线程依次检查槽位、非零代数、代数匹配、等待状态和序号。首个有效事件先结束本次等待，再入队。旧事件只释放自身载荷。代数将回绕时退役该槽位。
-- [ ] **实现就绪队列和定时堆。** 环形队列满时保留任务并扩容或明确拒绝尚未接收的新请求，已接收的完成事件不得丢失。定时堆按 `(到期时间, 登记顺序)` 排序，取消时解除登记，或延迟移除并校验令牌。长时间运行要验证失效定时器不会无限累积。
-- [ ] **按时间域测试。** 每个堆只比较同一时间域。实时超时使用单调毫秒，回测使用当前回放 Bar 的时间戳，交易日与开收盘使用市场日历。模拟时间暂停时，网络超时仍由实时端处理。相同模拟时刻先遵循原回放事件顺序，再用登记顺序打破平局。性能计时独立于业务时钟。
+- [ ] **Specify the dispatch loop and return values.** Expose a single-threaded, non-reentrant `Poll(AMaxSteps, AMaxBudgetMs): Integer`. Process the inbox, due timers, and ready queue in bounded batches under a shared budget so heavy inbox traffic cannot starve the other two. **Return `0`** whenever `ReadyQueue` is nonempty, `Inbox` has pending events, a real-time timer is due, or the budget is exhausted with work remaining. If none of these conditions holds and a real-time timer is pending, return the milliseconds until the next deadline. A simulated clock never puts an OS thread to sleep. Return `-1` when completely idle with no real-time timer.
+- [ ] **Prevent reentrancy and lost wakeups.** `Wakeup` only asks the host to schedule another `Poll`. **Never run `Poll` directly inside `Wakeup`** or call the wakeup hook while holding a lock. Never assume `TThread.Queue` / `ForceQueue` will defer execution. On Delphi's main thread, `Queue` executes synchronously. On FPC 3.2.2 with `IsMultiThread=False`, even `ForceQueue` may run synchronously. Provide separate host wakeup adapters for Windows, FMX, VCL, and Lazarus. Combine an atomic pending flag such as `FWakePending` with `FInDispatch` to prevent reentrancy. Preserve the flag when a wakeup arrives during dispatch. Before `Poll` exits, recheck `Inbox`, `ReadyQueue`, and due timers to avoid losing a wakeup.
+- [ ] **Create the cross-compiler test entry point first.** Have `tests/CoroTests.dpr` run the shared tests, log the cases and outcomes, and return a nonzero exit code on assertion failure. Deliberately fail one assertion and verify that all three targets report failure before adding the cases below.
+- [ ] **Define the frame lifecycle.** Test destructor counts for interface implementations before adding typed allocation and disposal. Prefer `New/Dispose` for the first version. For raw memory, pair operations in the order `GetMem → Initialize(P^) → write fields → Finalize(P^) → FreeMem`. Explicitly initialize unmanaged fields. Release callbacks own only the agreed resources and must never release the same managed field twice.
+- [ ] **Implement single-step state transitions and exception handling.** Follow `Ready → Running → Ready / Waiting / Completed / Failed / Cancelled`. Register a wait before suspending and remove its subscription before resuming. The scheduler catches unhandled exceptions around `Resume`, captures an error snapshot, clears the frame's timers and event subscriptions, and transitions to `crFailed`. Never leave the frame in `Running`. Never requeue a terminal frame. Do not copy active frames by value or expose long-lived pointers to frames stored in arrays that can relocate their elements.
+- [ ] **Check for stale events at two levels.** Increment `Generation` when reusing a slot. Start at `1` and reserve `0` as invalid. Increment `WaitSequence` for each new wait on the same frame. Events competing for that wait share its sequence number. On the owner thread, check the slot, nonzero generation, generation match, waiting state, and sequence in order. The first valid event ends the wait before queuing the frame. Stale events release only their own payloads. Retire the slot before the generation would wrap.
+- [ ] **Implement the ready queue and timer heap.** If the ring buffer fills, preserve queued work and grow the buffer or explicitly reject new requests before accepting them. Never lose completion events for accepted work. Order the timer heap by `(deadline, registration order)`. On cancellation, unregister immediately or remove lazily with token validation. Verify that stale timers cannot accumulate without bound during long runs.
+- [ ] **Test each time domain.** Compare times within one domain per heap. Use monotonic milliseconds for real-time timeouts, the current replay bar's timestamp for backtests, and a market calendar for trading days and session boundaries. Keep network timeouts on the real-time clock when simulation pauses. For equal simulated timestamps, preserve the original replay event order and then break ties by registration order. Measure performance independently of the application clock.
 
-**最小可执行断言**　在 `src/MWQ.Coroutine.Core.pas` 的所属线程路径使用以下判定。调用前先从有效端点定位槽位并检查索引范围，随后判定和结束等待要在同一次调度步骤内完成。
+**Minimal executable check** Use the following predicate on the owner thread in `src/MWQ.Coroutine.Core.pas`. First resolve the slot through a valid endpoint and check the index bounds. Evaluate the predicate and end the wait within the same scheduling step.
 
 ```pascal
+/// <summary>Checks whether an event belongs to the active wait.</summary>
+/// <param name="ACurrent">Token registered by the scheduler.</param>
+/// <param name="AIncoming">Token carried by the event.</param>
+/// <param name="AWaiting">True while the frame is waiting.</param>
+/// <returns>True for a matching token with a nonzero generation on a waiting frame.</returns>
 function IsCurrentWait(const ACurrent, AIncoming: TCoroWaitToken;
   AWaiting: Boolean): Boolean;
 begin
@@ -171,9 +187,10 @@ begin
 end;
 ```
 
-在 `tests/common/Test.Coro.Core.pas` 中先加入以下用例，由测试入口调用。暂时只比较句柄时预期退出码为 12，增加等待序号及非零代数检查后退出码应为 0。
+Add this case to `tests/common/Test.Coro.Core.pas` first and call it from the test entry point. An implementation that compares handles alone should exit with code 12. After adding the wait sequence and nonzero generation checks, expect exit code 0.
 
 ```pascal
+/// <summary>Verifies that a stale timer cannot resume a later wait.</summary>
 procedure Wake_SecondWait_IgnoresFirstTimer;
 var
   LNow, LOld: TCoroWaitToken;
@@ -195,182 +212,182 @@ begin
 end;
 ```
 
-**示例实测**　原 4 项断言版本已在 DCC32、DCC64 和 FPC 3.2.2 Win32 通过（去掉等待序号比较均以 12 退出，恢复后以 0 退出）。2026-12-26 二次复评已确认并补充 `AIncoming.Handle.Generation <> 0` 与 `Halt(15)` 双方零代数用例，修正后的 `IsCurrentWait` 与零代数断言已在二次复评中通过三个编译目标验证。仍要用真实调度队列复现下表中的事件顺序。
+**Example results** The original four assertions passed on DCC32, DCC64, and FPC 3.2.2 Win32. All three exited with code 12 when the sequence comparison was removed and 0 when it was restored. The second review on 2026-12-26 added `AIncoming.Handle.Generation <> 0` and the `Halt(15)` case where both generations are zero. The revised `IsCurrentWait` and the zero-generation assertion passed on all three targets. The event sequences below still need to be reproduced with real scheduler queues.
 
-**调度回归用例**　以下事件序列可直接实现为共同测试。所有用例用可控时钟推进，不依赖系统休眠。
+**Scheduler regression cases** Implement these sequences as shared tests. Drive every case with a controllable clock and avoid relying on system sleep.
 
-| 用例 | 操作 | 必须观察到 |
+| Test case | Actions | Required observation |
 |---|---|---|
-| `Resume_AfterCompletion_DoesNotRunAgain` | 步骤 A、B 各让出一次，C 完成，再次请求恢复 | 轨迹仅有 A、B、C，释放一次 |
-| `Wake_ReusedSlot_IgnoresOldHandle` | A 完成，B 复用同一槽位，再投递 A 的定时器 | B 状态和恢复计数不变 |
-| `Wake_SecondWait_IgnoresFirstTimer` | 行情提前完成等待 1，开始订单等待 2，随后触发等待 1 的定时器 | 仍在等待 2，订单事件只恢复一次 |
-| `Timer_EqualDeadline_PreservesOrder` | 按 B、A、C 登记同一到期时刻，推进到到期前及到期时 | 到期前无输出，到期后为 B、A、C |
-| `Finalize_ReusedFrame_ReleasesManagedFields` | 同一内存循环 1,000 次，含字符串、动态数组、Variant 和接口 | 析构 1,000 次，结束后活跃帧归零，泄漏工具无新增泄漏 |
-| `Wake_ZeroHandle_IsRejected` | 传入全零 `TCoroHandle`（`Index=0, Generation=0`）或双方均为 `Generation=0` 尝试唤醒或取消 | 安全拒绝，槽位 `0` 不受影响 |
-| `Resume_UnhandledException_TransitionsToFailed` | 在 `Resume` 已登记定时器或 Future 订阅后抛出异常并推进调度器 | 帧进入 `Failed` 终态并生成错误快照，订阅与定时器均已清理，不滞留 `Running`，只释放一次 |
-| `Poll_BudgetExhausted_ReturnsZero` | ReadyQueue 数量大于 `AMaxSteps` 且无定时器 | 仅执行预算内步骤并返回 `0`，不得返回 `-1` |
-| `Poll_InboxFlood_TimerStillRuns` | 持续向 Inbox 投递新消息的同时推进定时器到期 | 有限批次切换后到期定时器及 ReadyQueue 仍能执行 |
-| `Poll_ReadyRemaining_DoesNotSleep` | `AMaxSteps` 用尽后仍有就绪协程或未消费 Inbox 事件 | 返回 `0` 让宿主继续调度，不进入休眠 |
-| `Wakeup_DuringDispatch_IsNotLost` | 在 `Poll` 执行期间触发跨线程/同步唤醒 | 退出前复查并保留待处理标志，无丢失唤醒 |
-| `Wakeup_InlineCallback_DoesNotReenter` | 异步接口同步触发失败回调并经 `Wakeup` 通知 | 回调栈内无 `Poll` 重入，失败事件随后仍被消费 |
-| `Wakeup_BeforeSleep_DoesNotGetLost` | 宿主检查空闲后、真正休眠前收到 `Inbox.Post` + `Wakeup` | 宿主立刻醒来并处理该事件 |
+| `Resume_AfterCompletion_DoesNotRunAgain` | Steps A and B each yield once. C completes. Request another resume. | The trace contains only A, B, C. The frame is released exactly once. |
+| `Wake_ReusedSlot_IgnoresOldHandle` | A completes. B reuses the same slot. Deliver A's timer event. | B's state and resume count remain unchanged. |
+| `Wake_SecondWait_IgnoresFirstTimer` | A market update ends wait 1 early. Start order wait 2, then fire the timer from wait 1. | Wait 2 remains active. The order event resumes it exactly once. |
+| `Timer_EqualDeadline_PreservesOrder` | Register B, A, C in that order for the same deadline. Advance to just before the deadline and then to the deadline. | No output before the deadline. At the deadline the order is B, A, C. |
+| `Finalize_ReusedFrame_ReleasesManagedFields` | Reuse the same memory 1,000 times with strings, dynamic arrays, a Variant, and an interface. | Observe 1,000 destructor calls, zero active frames at the end, and no new leaks in the leak checker. |
+| `Wake_ZeroHandle_IsRejected` | Attempt a wakeup or cancellation with an all-zero `TCoroHandle` (`Index=0, Generation=0`) or with `Generation=0` on both sides. | Reject safely and leave slot `0` untouched. |
+| `Resume_UnhandledException_TransitionsToFailed` | Raise an exception after `Resume` registers a timer or subscribes to a Future. Advance the scheduler. | The frame reaches the `Failed` terminal state with an error snapshot. Subscriptions and timers are cleared. The frame leaves `Running` and is released exactly once. |
+| `Poll_BudgetExhausted_ReturnsZero` | Queue more ready items than `AMaxSteps` with no timers. | Run only the budgeted steps and return `0`. Never return `-1` here. |
+| `Poll_InboxFlood_TimerStillRuns` | Continuously post new inbox messages while advancing time until a timer is due. | Switching between bounded batches still allows the due timer and ready queue to run. |
+| `Poll_ReadyRemaining_DoesNotSleep` | Exhaust `AMaxSteps` while ready coroutines or unconsumed inbox events remain. | Return `0` so the host keeps scheduling without sleeping. |
+| `Wakeup_DuringDispatch_IsNotLost` | Trigger a cross-thread or synchronous wakeup during `Poll`. | Recheck before exit and preserve the pending flag. No wakeup is lost. |
+| `Wakeup_InlineCallback_DoesNotReenter` | An asynchronous API invokes a failure callback synchronously. The callback signals `Wakeup`. | No reentrant `Poll` on the callback stack. The scheduler consumes the failure event later. |
+| `Wakeup_BeforeSleep_DoesNotGetLost` | Deliver `Inbox.Post` + `Wakeup` after the host checks for idleness but before it sleeps. | The host wakes immediately and processes the event. |
 
-## 5. M2　统一等待、结果和取消语义
+## 5. M2 — Define consistent wait, result, and cancellation semantics
 
-**改动范围**　Event、Future、Cancel 和 `tests/common/Test.Coro.Wait.pas`。下表为推荐的第一版契约，按此编写测试后再开放给业务。
+**Scope** Event, Future, Cancel, and `tests/common/Test.Coro.Wait.pas`. The table proposes the initial contract. Write tests against it before exposing the API to applications.
 
-核心层优先提供非泛型 `TCoroFuture`（携带终态、错误快照、不透明载荷指针及可选释放回调），避免 Delphi 与 FPC 3.2.2 之间的泛型细节差异阻塞内核共用；上层按需叠加薄泛型包装。
+Start with a non-generic `TCoroFuture` in the core. It carries a terminal state, an error snapshot, an opaque payload pointer, and an optional release callback. This keeps differences between Delphi and FPC 3.2.2 generics from blocking a shared implementation. Add thin generic wrappers at higher layers as needed.
 
-| 操作 | 第一版行为 |
+| Operation | Initial behavior |
 |---|---|
-| `Future / Promise` | Promise 只允许首次终结成功。结果独立于子 Frame，由 Future 保有到最后一个读取者释放。先完成再订阅也必须唤醒 |
-| `WaitAll` | 等待全部分支终结，聚合等待返回 `TCoroWaitResult.wrCompleted`（区别于表示协程结束的 `TCoroStep.crCompleted`），按输入顺序在结果数组中记录每项的 `TCoroFutureStatus`（`fsSucceeded` / `fsFailed` / `fsCancelled`）。空集合立即返回 `wrCompleted`。若后续需 Fail-Fast，作为独立显式选项并注明未完分支的取消策略 |
-| `WaitAny` | 调度器收到的首个有效完成事件胜出。同时已就绪时按输入顺序选取。解除其他订阅，共享任务仍可继续，空集合拒绝 |
-| `Timeout` | 结束当前等待，向调用方返回超时。若外部操作仍在进行，继续由其所有者管理 |
-| `Cancel` | 等待中解除订阅并安排取消清理。运行中设置请求标志，在安全点处理。默认只级联到显式拥有的子任务，且必须通过 `CancelByHandle` 校验 `Generation`，禁止直接访问子 Frame 指针 |
-| `Failed` | 在工作线程的异常处理块内复制错误码、类型、消息和可用堆栈，跨线程传不可变错误快照。避免保留已离开 `except` 的异常对象 |
+| `Future / Promise` | Only the first attempt to settle a Promise succeeds. The result is independent of the child frame. The Future retains it until the last reader releases it. A subscriber that arrives after completion must still receive a wakeup. |
+| `WaitAll` | Wait for every branch to reach a terminal state. The aggregate wait returns `TCoroWaitResult.wrCompleted`. The separate value `TCoroStep.crCompleted` indicates coroutine completion. Record each `TCoroFutureStatus` (`fsSucceeded` / `fsFailed` / `fsCancelled`) in input order in the result array. An empty set returns `wrCompleted` immediately. If fail-fast behavior is needed later, expose it as an explicit option and specify how to cancel unfinished branches. |
+| `WaitAny` | The first valid completion event received by the scheduler wins. If multiple inputs are already ready, select by input order. Unsubscribe from the other branches. Shared tasks may continue. Reject an empty set. |
+| `Timeout` | End the current wait and report the timeout to the caller. The owner continues to manage any external operation still in progress. |
+| `Cancel` | For waiting tasks, unsubscribe and schedule cancellation cleanup. For running tasks, set a request flag and handle it at a safe point. By default, cascade only to explicitly owned children. Use `CancelByHandle` to validate `Generation`. Never access a child frame pointer directly. |
+| `Failed` | In the worker's exception handler, copy the error code, type, message, and any available stack trace. Pass an immutable error snapshot between threads. Do not retain the exception object after leaving the `except` block. |
 
-- [ ] **先测注册竞争。** 覆盖完成早于注册、注册期间完成、完成晚于注册，检查“已完成”与“登记等待者”之间没有丢失通知的空隙。
-- [ ] **再测终态竞争。** 对同一等待枚举完成、超时、取消三者的六种投递顺序。断言唯一获胜者、一次恢复或取消清理、全部订阅解除，迟到载荷只释放一次。
-- [ ] **检查所有权。** 父任务提前退出、两个调用方共享同一 Future、子 Frame 先回收、`WaitAny` 其他分支稍后失败均要覆盖。最后一个读取者退出后无遗留引用。
-- [ ] **检查栈深度。** 串联大量立即完成的子任务，记录恢复调用深度。用就绪队列迭代驱动，禁止子任务完成时递归调用父任务。
-- [ ] **区分外部副作用。** 等待超时或取消后，文件写入、数据库提交或订单仍可能成功。保留请求 ID，由原业务模块核对实际结果。未确认前不自动重试有副作用的操作。
+- [ ] **Test registration races first.** Cover completion before, during, and after registration. Verify that no notification can be lost between checking for completion and registering the waiter.
+- [ ] **Test terminal-state races.** Enumerate all six delivery orders of completion, timeout, and cancellation for the same wait. Assert one winner, one resumption or cancellation cleanup, removal of all subscriptions, and exactly one release per late payload.
+- [ ] **Verify ownership.** Cover an early parent exit, two callers sharing a Future, a child frame reclaimed first, and a later failure of another `WaitAny` branch. No references should remain after the last reader exits.
+- [ ] **Check stack depth.** Chain many immediately completing child tasks and record resume call depth. Drive the chain iteratively through the ready queue. Never call the parent recursively on child completion.
+- [ ] **Account for external side effects.** A file write, database commit, or order may still succeed after a wait times out or is cancelled. Retain the request ID and have the originating application module verify the actual outcome. Never automatically retry an operation with side effects until its outcome is known.
 
-## 6. M3　验证跨线程投递、停机与可选的 MWQ.ThreadPool 适配器
+## 6. M3 — Verify cross-thread posting, shutdown, and the optional MWQ.ThreadPool adapter
 
-**改动范围**　Inbox 和 Stats 在核心中实现，先用假执行器运行共同测试。Delphi 的可选集成包括 ThreadPool 适配器和 `tests/delphi/Test.Coro.ThreadPool.pas`。若现有提交接口无法反馈接收情况，在 `MWQ_ThreadPool/src/MWQ.ThreadPool.Common.pas` 增加兼容的可确认提交路径，保留已有调用方式。
+**Scope** Implement Inbox and Stats in the core. Run the shared tests with a fake executor first. The optional Delphi integration includes the ThreadPool adapter and `tests/delphi/Test.Coro.ThreadPool.pas`. If the existing submission API cannot report acceptance, add a backward-compatible submission path that confirms acceptance in `MWQ_ThreadPool/src/MWQ.ThreadPool.Common.pas`. Preserve existing call patterns.
 
-- [ ] **先用假执行器制造失败。** 模拟入队拒绝、接收后未启动、任务异常、重复回调、停机清队和停机后迟到完成。每个已创建的 Future 都要进入唯一终态。
-- [ ] **落实接收契约。** 提交前登记请求 ID、等待令牌及完成端点。明确区分已接收、已拒绝和已撤销。提交异常或拒绝时立即撤销登记并终结 Future。已接收但未执行的工作也要有独立的撤销路径（如请求跟踪表 + 任务对象释放兜底），不能只依赖任务体内的 `finally`、全局 `OnTaskFinished`、`Stop(False)` 或 `_CancelByOwner`（后者不遍历 `FQuotaQueues`）。任务析构兜底仅投递轻量完成消息/标记，禁止同步进入 Scheduler 或再次获取线程池锁。
-- [ ] **分开两个结果。** 将任务状态、可选业务载荷和错误快照分别保存。保留已有任务封装对成功的定义，不把脚本返回值直接接到线程池的 `FSuccess`，也不使用 `TThreadPoolMetrics.Completed` 区分成败（失败任务同样递增 `Completed`）。
-- [ ] **维护线程边界与重试归属。** 在所属线程处理消息，释放锁后再执行用户回调及清理。使用命名任务类型并显式限制最大工作线程数，过量工作排队。适配器任务默认 `CanRetry = False`（由协程定时器做退避，不在持键锁的工作线程内 `Sleep` 重试）；对于订单、数据库提交等有副作用的任务，即使交回协程层也须显式声明是否允许重试，未确认结果前禁止自动重试。完成后若需立即提交同 `Kind`/同 `Key` 后续任务，须验证 `DoTaskFinished` 早于 `LeaveKey`/`LeaveKind` 时的并发与配额行为。禁止 `TTask`、逐请求建线程，以及在持键任务中阻塞等候同键子任务。
-- [ ] **管理在途工作与 Inbox 分阶段策略。** 第一版 Inbox 采用短锁保护，已接收任务预留完成通知节点/槽位；锁内禁止调用用户代码、析构业务对象及等待空位（允许短暂锁竞争，保证已接收请求的终态通知不丢失）。不提前承诺严格无锁或 Wait-Free；M5 压测确认队列锁成为瓶颈后，再评估现有的 `MWQ_MiscPack/src/Pool/MWQ.Pool.VyukovMPSCQueue.pas`（含 FPC 兼容、内存屏障、多平台及停机回收）。请求持有自身的租约和投递端点，工作线程不解引用已取消的 Frame。逻辑超时后，底层任务仍可能使用资源。直到任务真正退出或确认未运行，才能回收工作侧资源。
-- [ ] **验证退出次序。** 停止新提交 → 解除等待并取消自有工作 → 保持收件端可用并处理在途完成 → 对未执行请求逐一收尾 → 确认无在途回调 → 释放端点与调度器。适配器只停止自有任务，不能擅自关闭共享线程池。
-- [ ] **输出只读统计。** 记录活跃帧、各类等待、队列深度、定时器数、在途请求、拒绝、迟到、重复完成及单步耗时。MCP 展示放在宿主侧。
+- [ ] **Simulate failures with a fake executor first.** Cover rejected submissions, accepted work that never starts, task exceptions, duplicate callbacks, queue draining during shutdown, and late completion after shutdown. Every Future created must reach exactly one terminal state.
+- [ ] **Enforce the acceptance contract.** Register the request ID, wait token, and completion endpoint before submission. Distinguish accepted, rejected, and withdrawn requests. If submission raises an exception or the executor rejects it, unregister immediately and settle the Future. Provide an independent withdrawal path for accepted work that never runs, such as a request registry with a fallback on task destruction. Never rely solely on the task body's `finally` block, global `OnTaskFinished`, `Stop(False)`, or `_CancelByOwner`, which skips `FQuotaQueues`. Destructor fallback may only post a lightweight completion message or set a flag. It must never enter the scheduler synchronously or reacquire pool locks.
+- [ ] **Keep the two outcomes separate.** Store task status, optional application payload, and error snapshot independently. Preserve the existing task wrapper's definition of success. Never wire the script return value directly to the pool's `FSuccess` or infer success from `TThreadPoolMetrics.Completed`. Failed tasks also increment `Completed`.
+- [ ] **Define thread boundaries and retry ownership.** Process messages on the owner thread. Release locks before running user callbacks or cleanup. Use named task types with explicit worker limits and queue excess work. Default adapter tasks to `CanRetry = False`. Use coroutine timers for backoff and avoid retrying through `Sleep` while a worker holds a key lock. Tasks with side effects, including orders and database commits, must explicitly declare whether retries are allowed even when the coroutine layer manages them. Never retry automatically before confirming the outcome. For immediate follow-up work with the same `Kind` or `Key`, verify concurrency and quotas when `DoTaskFinished` precedes `LeaveKey` / `LeaveKind`. Never use `TTask`, create a thread per request, or block a task holding a key while waiting for a child with that key.
+- [ ] **Manage in-flight work and evolve the inbox in stages.** Protect the initial inbox with a short-held lock. Reserve a completion node or slot for each accepted task. Never invoke user code, destroy application objects, or wait for space under the lock. Brief contention is acceptable. Terminal notifications for accepted requests must never be lost. Make no initial lock-free or wait-free guarantees. Only if M5 load tests identify the queue lock as a bottleneck, evaluate `MWQ_MiscPack/src/Pool/MWQ.Pool.VyukovMPSCQueue.pas` for FPC compatibility, memory barriers, platform support, and reclamation at shutdown. Each request holds its own leases and posting endpoint. Workers must never dereference a cancelled frame. Underlying tasks may still use resources after a logical timeout. Reclaim worker resources only after the task exits or is confirmed never to have run.
+- [ ] **Verify shutdown order.** Stop new submissions → detach waiters and cancel owned work → keep the inbox available and process in-flight completions → finalize each unexecuted request → verify that no callbacks remain in flight → release the endpoints and scheduler. The adapter stops only its own tasks and must never unilaterally shut down a shared pool.
+- [ ] **Expose read-only statistics.** Record active frames, waits by type, queue depths, timer counts, in-flight requests, rejections, late and duplicate completions, and step duration. The host handles MCP presentation.
 
-下表用 TradeHub 的策略信号举例，验证工作任务状态与业务结果相互独立。
+The TradeHub strategy signals below illustrate how to test that worker task status and application results are independent.
 
-| 必测输入 | 工作任务状态 | 策略信号 |
+| Required input | Worker task status | Strategy signal |
 |---|---|---|
-| 脚本正常触发 | 成功 | True |
-| 脚本正常但未触发 | 成功 | False |
-| 脚本抛出异常 | 失败，携带错误快照 | 无有效信号 |
-| 排队时取消或拒绝 | 取消或提交失败，注明原因 | 无有效信号 |
-| 等待超时后工作完成 | 等待者只收到一次超时，工作侧独立收尾 | 不得二次提交业务操作 |
+| Script runs normally and triggers | Success | True |
+| Script runs normally without triggering | Success | False |
+| Script raises an exception | Failure with an error snapshot | No valid signal |
+| Cancelled while queued or rejected | Cancellation or submission failure with a reason | No valid signal |
+| Work completes after the wait times out | The waiter receives one timeout. The worker completes cleanup independently. | Never submit the application operation a second time. |
 
-### 6.1 I/O 完成、取消与停机验收
+### 6.1 Acceptance tests for I/O completion, cancellation, and shutdown
 
-先用假后端在 M3 验证下列规则。实际接入某个后端时，再用该后端重跑对应场景。
-未选用的驱动和平台不影响 M4 的策略试点。
+In M3, first verify these rules with a fake backend. When integrating a real backend, rerun the relevant scenarios against it.
+Unused drivers and platforms do not block the M4 strategy pilot.
 
-- [ ] **防止回调重入。** 先登记请求再调用库。即使提交返回前就收到回调，也只投递到 Inbox，
-  不直接调用 `Resume` 或等待调度器。重连时递增 `ConnectionEpoch`，回调携带请求发起时保存的值。
-  所属线程按请求 ID 和连接版本匹配操作，再用 `Generation` 与 `WaitSequence` 校验等待者。
-- [ ] **分别结束等待与底层请求。** 取消先按 M2 解除等待。请求自行保活投递端点、流、缓冲区和句柄。
-  只有确认请求不会执行或底层操作已结束后才回收。即使等待令牌失效，也要清理请求，禁止再次唤醒旧帧。
-- [ ] **限制并发并保留完成通知。** 文件、阻塞 HTTP、数据库和重计算分别限制并发，超量工作排队。
-  达到容量上限时暂停新提交或明确拒绝。已接收请求的完成事件必须有投递空间，回调不得持锁等待队列腾空。
+- [ ] **Prevent callback reentrancy.** Register the request before calling the library. Even if the callback arrives before submission returns, only post to the inbox.
+  Never call `Resume` directly or wait for the scheduler. Increment `ConnectionEpoch` on reconnect. Each callback carries the value captured when the request began.
+  The owner thread matches the operation by request ID and connection epoch, then validates the waiter with `Generation` and `WaitSequence`.
+- [ ] **End the wait and the underlying request separately.** On cancellation, first detach the waiter according to M2. The request keeps its posting endpoint, streams, buffers, and handles alive.
+  Release them only after confirming that the request cannot run or that the underlying operation has ended. Clean up the request even if the wait token has expired. Never wake the old frame again.
+- [ ] **Bound concurrency and reserve completion capacity.** Set separate concurrency limits for files, blocking HTTP, databases, and heavy computation. Queue excess work.
+  At capacity, pause new submissions or reject them explicitly. Reserve space for completion events of accepted requests. Callbacks must never wait for queue space while holding a lock.
 
-| 验收场景 | 通过条件 |
+| Acceptance scenario | Passing criteria |
 |---|---|
-| 占满 HTTP 客户端或占用 SQLite 写连接，同时推进可控时钟 | 归还资源之前，另一协程及到期定时器均可运行。停止时所有借用均已归还 |
-| 两次读取交错，发送期间原协程超时 | 两次数据分别匹配预期偏移量。底层最后一次访问前流和缓冲仍有效，完成后释放一次 |
-| 提交内同步失败、重复通知、重连后旧响应迟到 | 回调栈内没有 `Resume`。原等待至多恢复一次，新请求不接收旧响应，迟到载荷已释放 |
-| 取消与正常完成、失败或停机竞争 | 分别覆盖取消成功及取消未赶上完成。等待只有一个结果，底层请求只收尾一次，停机后在途数为零 |
-| 隔离测试库中延迟提交，先触发等待超时，再分别提交或回滚 | 通过 Repository 独立读取并核对最终记录，无重复写入、遗留事务或占用连接 |
+| Exhaust the HTTP client pool or hold the SQLite write connection while advancing a controllable clock. | Another coroutine and due timers can run before the resource is returned. All borrowed resources are back at shutdown. |
+| Interleave two reads and let the originating coroutine time out during a send. | Each read matches its expected offset. Streams and buffers remain valid through the last underlying access and are released once after completion. |
+| Trigger synchronous failure during submission, duplicate notifications, and a late response from a previous connection. | No `Resume` occurs on the callback stack. The original wait resumes at most once. The new request never receives the old response. Late payloads are released. |
+| Race cancellation against normal completion, failure, or shutdown. | Cover both successful cancellation and cancellation that arrives too late. The wait has one outcome. The underlying request is finalized exactly once. The in-flight count is zero after shutdown. |
+| Delay a commit in an isolated test database. Let the wait time out first, then run separate commit and rollback cases. | Read the final records independently through the repository. Verify that there are no duplicate writes, open transactions, or connections still checked out. |
 
-## 7. M4　TradeHub 宿主试点，用真实策略验证零改动迁移
+## 7. M4 — Verify migration with unchanged scripts in the TradeHub pilot
 
-**接入位置**　拟新增 `MWQ_StockPack/src/Client/MWQ.Client.StrategyCoroutine.pas`。从 `src/View/FMX.SymbolProvider.pas` 接入，在 `src/Client/MWQ.Client.TaskKinds.pas` 复用现有排队和生命周期控制。保留 `FMX.TradeExpression`、DWScript 解释器和原 `.dws` 文件。
+**Integration points** Add `MWQ_StockPack/src/Client/MWQ.Client.StrategyCoroutine.pas`. Integrate through `src/View/FMX.SymbolProvider.pas` and reuse the existing queuing and lifecycle controls in `src/Client/MWQ.Client.TaskKinds.pas`. Preserve `FMX.TradeExpression`, the DWScript interpreter, and the original `.dws` files.
 
-### 7.1 先录制旧路径，再接一条等待路径
+### 7.1 Record the original path before integrating one wait
 
-- [ ] 固定脚本版本、标的集合、数据快照、周期、时间窗、初始资金、费用、撮合规则、相同时间戳的处理顺序。至少包含一次开平仓、一次正常无信号和两只股票争用同一笔资金的样例。
-- [ ] 优先复用 `DoSimulateStrategy` 中基本面未就绪的响应式等待入口（`9b124df` 中 `RegisterPendingSimulationTask` 位于 17894 行，仅在 `CLIENT_BUILD` 分支生效；另需注意 17862 行组合回测缺数据时直接跳过、17873 行 MCP Action 缺数据时直接退出，因此组合/MCP 回测不能替代该等待适配器验收）。现有 `FPendingSimulationTasks[ASymbol] := LTask`（27597 行）以股票代码为唯一键，同一标的并发不同策略或周期时后请求会覆盖前请求——第一版若保留覆盖语义，必须明确终结被替换的 Future 避免悬挂。先覆盖数据已经到达、正常到达、同标的请求覆盖、TTL 到期、停止后迟到，保留现有数据请求及 TTL，每个请求只允许一条恢复路径。
-  补充试点回归：`Pending_SameSymbolDifferentStrategy_PreservesPolicy`、`Pending_ReplacedRequest_CompletesPreviousFuture`、`Pending_NoResponse_ExpiresByTimer`、`Pending_LateResponse_DoesNotRestartOldRun`。
-- [ ] 恢复时重新验证策略运行键、股票对象、事件时间、回放 Bar 及数据可见范围。保留沙箱与普通账户的所有权隔离。新任务只持有必要标识，原业务已经取得的股票、K 线及回调租约按既有生命周期释放。
-- [ ] 使用原有入口一次性提交完整策略任务。先在隔离沙箱使用同一调度模式跑完整个场景。不得同时运行两套会写入同一账户、订单或持仓的策略路径。
-- [ ] 再评估 `9b124df` 中 18347–18348 行的 `ASleepTime` 播放延迟及 18373–18374 行非组合步骤末尾的 1 秒等待。只有把循环位置、借用对象和清理逻辑拆到安全边界后，才能改为定时恢复。禁止在原函数中简单用返回替换 `Sleep`。
+- [ ] Fix the script version, symbol set, data snapshot, bar interval, time window, starting cash, fees, matching rules, and processing order for equal timestamps. Include at least one position entry and exit, one normal evaluation with no signal, and a case where two symbols compete for the same funds.
+- [ ] Start with the event-driven wait for missing fundamentals in `DoSimulateStrategy`. At revision `9b124df`, `RegisterPendingSimulationTask` at line 17894 runs only in the `CLIENT_BUILD` branch. With missing data, portfolio backtests skip at line 17862 and MCP actions exit at line 17873. Neither path exercises the wait adapter for acceptance. The existing assignment `FPendingSimulationTasks[ASymbol] := LTask` (line 27597) uses the symbol alone as the key. A later request for the same symbol can overwrite an earlier request for another strategy or interval. If the first release preserves that behavior, explicitly settle the replaced Future so it cannot hang. Cover data already available, normal arrival, same-symbol replacement, TTL expiry, and late arrival after shutdown. Preserve existing data requests and TTL. Allow only one resumption path per request.
+  Include the pilot regressions `Pending_SameSymbolDifferentStrategy_PreservesPolicy`, `Pending_ReplacedRequest_CompletesPreviousFuture`, `Pending_NoResponse_ExpiresByTimer`, and `Pending_LateResponse_DoesNotRestartOldRun`.
+- [ ] On resumption, revalidate the strategy run key, symbol object, event time, replay bar, and visible data range. Preserve ownership isolation between sandbox and regular accounts. New tasks retain only necessary identifiers. Release existing symbol, bar, and callback leases according to their original lifecycles.
+- [ ] Submit the complete strategy task once through the original entry point. First run the whole scenario in an isolated sandbox using a single scheduling mode. Never run two strategy paths concurrently if both can write to the same account, order, or position.
+- [ ] Next, assess the `ASleepTime` playback delay at lines 18347–18348 of `9b124df` and the 1-second wait at the end of non-portfolio steps at lines 18373–18374. Switch to timer-based resumption only after separating the loop position, borrowed objects, and cleanup logic at safe boundaries. Never simply replace `Sleep` with a return from the original routine.
 
-### 7.2 对照、验收与回退
+### 7.2 Comparison, acceptance, and rollback
 
-在 `MWQ_StockPack/DXUnitTests/Test.MWQ.Client.StrategyCoroutine.pas` 新增对照用例，并在 `DXUnitTests/Pjt_StockPack_DXTest.dpr` 注册。回归已有 `Script/Test.MWQ.Script.EvaluatorDWScript.pas`、`Test.MWQ.DB.Client.PortfolioBacktest.pas` 和 `Test.MWQ.DB.Client.SandboxIsolation.pas`。现有持久化测试不能代替执行顺序对照。
+Add comparison cases to `MWQ_StockPack/DXUnitTests/Test.MWQ.Client.StrategyCoroutine.pas` and register them in `DXUnitTests/Pjt_StockPack_DXTest.dpr`. Rerun the existing tests in `Script/Test.MWQ.Script.EvaluatorDWScript.pas`, `Test.MWQ.DB.Client.PortfolioBacktest.pas`, and `Test.MWQ.DB.Client.SandboxIsolation.pas`. The existing persistence tests alone cannot verify execution order.
 
-| 检查层次 | 记录与判定 |
+| Level | What to record and compare |
 |---|---|
-| 输入 | 两次分别从相同初始状态启动。比对脚本文件内容、实际装载标的、缺失数据及 Bar 覆盖。缺失数据口径不同则停止比较 |
-| 每个事件 | 以回放时间、事件顺序、股票、策略运行键、周期、规则类型定位。逐项比较 Eval、开平仓、信号时间、交易原因、仓位限制及规则变量。输出第一处差异及前一个事件 |
-| 账户 | 对照成交时间、方向、价格、数量、费用、逐笔共享现金、持仓、总收益和最大回撤。按原撮合及记账精度比较，不能只核对最终收益 |
-| 并发与停止 | 同一股票执行不重叠，事件不丢失、不重复，线程配额不变。停止后无挂起 Future、过期写回或遗留租约 |
-| 覆盖 | 先跑确定性小样本，再用同一批已保存的训练数据进行组合回放。记录可用与缺失标的、Bar 数和实际成交笔数。零交易样本只验证无信号路径 |
+| Inputs | Start the two runs independently from the same initial state. Compare script contents, actual symbols loaded, missing data, and bar coverage. Stop if the runs account for missing data differently. |
+| Each event | Identify events by replay time, event order, symbol, strategy run key, interval, and rule type. Compare Eval, entries and exits, signal times, trade reasons, position limits, and rule variables. Report the first difference and the preceding event. |
+| Account | Compare fill time, side, price, quantity, fees, shared cash after each fill, positions, total return, and maximum drawdown. Use the original matching and accounting precision. A comparison of final returns alone is insufficient. |
+| Concurrency and shutdown | Verify that work for the same symbol never overlaps, events are neither lost nor duplicated, and thread quotas stay unchanged. After shutdown, check for pending Futures, stale writebacks, and outstanding leases. |
+| Coverage | Start with a small deterministic sample, then replay the portfolio with the same saved training data. Record available and missing symbols, bar counts, and actual fill counts. A sample with zero trades verifies only the no-signal path. |
 
-**放行条件**　原有脚本零修改，上述对照无差异，停机测试通过。策略执行按原时间顺序提交共享资金变化，不能按工作线程完成顺序决定成交先后。若采用 MCP，可用 `tradehub_strategy_portfolio_backtest` 和 `tradehub_strategy_portfolio_backtest_history` 留存两次独立沙箱运行的结果。
+**Release criteria** Existing scripts remain unchanged, all comparisons match, and shutdown tests pass. Apply changes to shared cash in the original chronological order. Worker completion order must never determine fill order. When using MCP, retain results for two independent sandbox runs with `tradehub_strategy_portfolio_backtest` and `tradehub_strategy_portfolio_backtest_history`.
 
-**回退步骤**　试点默认沿用旧路径，在新建会话时选择调度方式。发现任何业务差异、重复执行或资源无法收尾时，停止该会话的新投递，作废等待令牌，核对在途工作和已产生的外部操作。待旧任务退出、资金及持仓核对完成后再启用原入口。禁止重放未确认结果的订单。无法确认时保持暂停并记录请求 ID。
+**Rollback** Use the original path by default during the pilot. Choose the scheduling mode when creating a session. If business results diverge, work runs twice, or resource cleanup fails, stop new submissions for that session, invalidate wait tokens, and reconcile in-flight work and external operations already issued. Reenable the original entry point only after the previous tasks exit and cash and positions have been reconciled. Never replay orders with unconfirmed outcomes. If confirmation is unavailable, stay paused and record the request ID.
 
-## 8. M5　用基准数据决定优化范围
+## 8. M5 — Use benchmarks to guide optimization
 
-- [ ] 在 `MWQ_Coroutine/tests/CoroBench.dpr` 分别测纯调度、已有非阻塞回调、阻塞等待和协程等待。用相同任务量、线程配额及事件序列，预热后重复运行并记录中位数和尾部延迟。
-- [ ] 同时测试大量休眠任务、集中到期、突发行情、取消风暴和纯计算脚本。分别统计排队耗时 P50/P95/P99、单次 Eval 耗时、吞吐量、忙碌工作线程、停止耗时、进程私有字节峰值及分配次数。
-- [ ] 分开记录等待帧、业务载荷、行情快照和指标缓存。若分配耗时或碎片确实是瓶颈，再比较定长空闲链表与分块池。优化后重跑 M1 的回收测试和 M4 的交易对照。
-- [ ] 已接入的 I/O 路径分别记录排队时间、底层操作耗时、完成到恢复的延迟、定时器延误及在途字节峰值。只有测出工作线程等待成为瓶颈，再比较 IOCP 或驱动异步接口。
+- [ ] In `MWQ_Coroutine/tests/CoroBench.dpr`, measure scheduling alone, existing nonblocking callbacks, blocking waits, and coroutine waits separately. Use identical workloads, thread quotas, and event sequences. Warm up, repeat the runs, and record median and tail latency.
+- [ ] Also test large numbers of sleeping tasks, simultaneous timer expirations, bursts of market data, cancellation storms, and compute-only scripts. Record P50/P95/P99 queue latency, per-Eval duration, throughput, busy worker count, shutdown duration, peak process private bytes, and allocation count separately.
+- [ ] Track waiting frames, application payloads, market snapshots, and indicator caches separately. Compare fixed-size free lists with slab pools only if allocation cost or fragmentation is a measured bottleneck. After optimization, rerun the M1 reclamation tests and M4 trading comparisons.
+- [ ] For each integrated I/O path, record queue time, underlying operation duration, completion-to-resume latency, timer lateness, and peak bytes in flight. Compare IOCP or asynchronous driver APIs only if measurements show worker waits are a bottleneck.
 
-以现有非阻塞路径作为主要对照。只有已测得的变化才写入收益报告。协程调度无法抢占单次长时间运行的 `Eval`，也不保证减少行情缓存或提高指标计算速度。
+Use the existing nonblocking path as the primary baseline. Report only measured changes as benefits. Coroutine scheduling cannot preempt a single long-running `Eval` and does not guarantee smaller market data caches or faster indicator calculations.
 
-## 9. M6　按需增加 Pascal 源码转换器
+## 9. M6 — Add a Pascal source translator if needed
 
-**启动条件**　M4 的试点表明手写状态机在循环、嵌套等待或错误清理中反复出错，且 M1–M3 的运行接口已经稳定。用最小真实案例决定语法范围。宿主转换器不改变 DWScript 内部的暂停能力。
+**Entry criteria** Start when the M4 pilot shows repeated mistakes in handwritten state machines involving loops, nested waits, or error cleanup, and the M1–M3 runtime interfaces are stable. Use the smallest real example to define the syntax subset. Translating host code does not change where DWScript can suspend internally.
 
-- [ ] 在 `compiler/tests/` 放入手写状态机基准及等价的 `.coro.pas` 输入。优先验证 fcl-passrc 的解析、位置和类型信息是否够用，再决定是否评估 DelphiAST。能引用解析器单元只证明依赖可加载。
-- [ ] 输入与输出分离。标记可采用普通注释 `{ @coroutine }`。输出为标准 `.pas`，排除原始模板参与目标工程编译。按目标平台条件定义解析，避免覆盖手写源文件。
-- [ ] 首批只支持独立等待、简单赋值、条件与普通循环。按用例增补 `case`、`Break`、`Continue`、`Exit`。将跨暂停点仍使用的局部变量提升为带类型的帧字段，为恢复位置和清理路径生成状态。
-- [ ] 对多重 Await 表达式、嵌套过程、`with`、`for..in`、无法判定重载和跨暂停点异常区先给出源文件及行列诊断。放开限制前需覆盖副作用求值顺序、短路与完整布尔求值、临时值生命周期。
-- [ ] 单独验证跨暂停点 `try..finally`。正常返回、循环跳出、取消和异常都要逆序执行已激活的清理块且各执行一次。第一版禁止在 `finally`、`except` 内再次等待。
-- [ ] 生成“输出行号 → 原文件、行列、状态号”映射；因第 10.1 节已证实 FPC 3.2.2 会忽略 `{$LINE}`，除在 Delphi 目标可选输出 `{$LINE}` 外，所有生成代码都应附带原位置注释或独立 SourceMap。对相同输入事件比较生成代码和手写状态机的结果、恢复顺序和析构顺序。负例必须定位到原输入，不能静默改变语义。
+- [ ] Place a handwritten reference state machine and equivalent `.coro.pas` input in `compiler/tests/`. First check whether fcl-passrc provides sufficient parsing, source locations, and type information. Then decide whether to evaluate DelphiAST. Successfully importing a parser unit only proves that the dependency loads.
+- [ ] Separate inputs and outputs. An ordinary comment such as `{ @coroutine }` can mark coroutine code. Generate standard `.pas` files and exclude the original templates from the target build. Parse using the target platform's conditional defines and avoid overwriting handwritten sources.
+- [ ] Initially support only standalone waits, simple assignments, conditionals, and ordinary loops. Add `case`, `Break`, `Continue`, and `Exit` as test cases require. Lift locals that remain live across suspension points into typed frame fields. Generate states for resumption points and cleanup paths.
+- [ ] Initially report source file, line, and column diagnostics for expressions with multiple Await operations, nested procedures, `with`, `for..in`, unresolved overloads, and exception regions spanning suspension points. Before relaxing these restrictions, cover side-effect evaluation order, short-circuit and complete Boolean evaluation, and temporary value lifetimes.
+- [ ] Verify `try..finally` across suspension points separately. Normal return, loop exit, cancellation, and exceptions must each execute all active cleanup blocks exactly once in reverse order. The first release forbids further waits inside `finally` and `except` blocks.
+- [ ] Map each output line to the original file, line, column, and state number. Section 10.1 confirms that FPC 3.2.2 ignores `{$LINE}`. Delphi targets may emit `{$LINE}`, but all generated code should include source location comments or a separate SourceMap. With identical input events, compare results, resume order, and destruction order between generated code and the handwritten state machine. Negative cases must identify the original input location. Never silently change semantics.
 
-## 10. 验证记录与复现入口
+## 10. Verification records and reproduction steps
 
-### 10.1 复核时已完成的独立探针
+### 10.1 Standalone probes completed during the review
 
-以下是设计复核期间的局部实验。临时工程已清理，尚未构建协程库、完成宿主接入或运行 A/B 回测。
+The following experiments covered isolated behaviors during the design review. The temporary projects have been removed. The coroutine library build, host integration, and A/B backtests are still pending.
 
-| 验证项 | 结果与实施影响 |
+| Check | Result and implementation implications |
 |---|---|
-| 普通函数指针、`of object`、托管字段 | DCC32、DCC64、FPC 3.2.2 Win32 均通过。探针帧分别为 56、80、56 字节，`Char` 分别为 2、2、1 字节。避免冻结二进制布局和默认字符串表示 |
-| 反复复用托管字段 | 三个目标均析构 1,000 次。FPC HeapTrc 报告 0 个未释放块。Delphi 尚需 FastMM 泄漏检查。托管类型可能用到 RTTI，探针大小不能用作每个协程的固定预算 |
-| 直接用 FPC 构建现有线程池单元 | Common 在 `Winapi.Windows`、CPUUsage 在 `System.Classes` 处失败。独立探针另确认 `reference to function` 与 `10_000` 不通过。核心保持独立 |
-| 条件编译与工具链 | 同一 implementation 内第二个 `uses` 在三个目标上均报错。DCC32 条件分支探针定位到 CPUUsage 第 57、76 行，尚未构建 Linux/macOS 原生目标 |
-| 转换器标记和行号 | `{$COROUTINE}` 在 Delphi 报 E1030，FPC 警告后忽略。`{$LINE 401}` 在两种 Delphi 目标生效，FPC 3.2.2 忽略。FPC 已验证可引用 `PParser`、`PasTree`、`PScanner` |
+| Ordinary function pointers, `of object` methods, and managed fields | DCC32, DCC64, and FPC 3.2.2 Win32 all passed. Probe frames were 56, 80, and 56 bytes respectively. The corresponding sizes of `Char` in bytes were 2, 2, and 1. Avoid fixing the binary layout or default string representation. |
+| Repeated reuse of managed fields | Each of the three targets recorded 1,000 destructor calls. FPC HeapTrc reported 0 unreleased blocks. Delphi still needs a FastMM leak check. Managed types may use RTTI. The probe size cannot serve as a fixed per-coroutine memory budget. |
+| Building the existing thread pool units directly with FPC | Common failed at `Winapi.Windows` and CPUUsage at `System.Classes`. Separate probes confirmed that `reference to function` and `10_000` also failed. Keep the core independent. |
+| Conditional compilation and toolchain | A second `uses` clause in the same implementation section failed on all three targets. A DCC32 conditional compilation probe located the relevant branches at CPUUsage lines 57 and 76. Native Linux and macOS builds are pending. |
+| Translator markers and line numbers | Delphi reports E1030 for `{$COROUTINE}`. FPC warns and ignores it. `{$LINE 401}` works on both Delphi targets. FPC 3.2.2 ignores it. The FPC probe successfully imported `PParser`, `PasTree`, and `PScanner`. |
 
-**独立缺陷**　`MWQ_ThreadPool/src/MWQ.ThreadPool.CPUUsage.pas` 45–50 行的 Windows CPU 时间表达式，在两个高位均为 0、两个低位均为 10,000 时，DCC32 和 DCC64 均得到 1 ms，预期为 2 ms。应分别拼出两项 64 位时间再相加、换算单位。线程池构造默认关闭该 CPU 控制选项。另立回归用例处理，修复前避免用此读数作为基准结论。
+**Separate defect** The Windows CPU time expression in `MWQ_ThreadPool/src/MWQ.ThreadPool.CPUUsage.pas`, lines 45–50, returned 1 ms on both DCC32 and DCC64 when both high parts were 0 and both low parts were 10,000. The expected result was 2 ms. Assemble the two 64-bit time values separately, then add them and convert units. The thread pool constructor disables this CPU control option by default. Cover the defect in a separate regression test. Avoid drawing benchmark conclusions from the reading until it is fixed.
 
-**I/O 独立验证记录（2026-12-26）。** 三个目标指 DCC32、DCC64 和 FPC 3.2.2 Win32。
-以下结果用于设计回归用例，不能替代第 6.1 节的调度器验收，也不作为性能承诺。
+**Standalone I/O probes (2026-12-26)** The three targets were DCC32, DCC64, and FPC 3.2.2 Win32.
+Use these results to design regression tests. Scheduler acceptance under section 6.1 still requires separate testing. The probes provide no performance guarantees.
 
-| 范围 | 已观察到的结果 |
+| Scope | Observations |
 |---|---|
-| 文件和流，三个目标 | `TFileStream`、`TBufferedFileStream`、`TMemoryStream`、`TBytesStream` 均复现交错修改 `Position` 后读取位置改变。恢复原偏移后数据正确 |
-| Windows IOCP，三个目标 | 每个目标按独立偏移读取 8 块，每块 4 KiB，共 24 次通过。另用命名管道取消在途读取，共 48 次收到 `ERROR_OPERATION_ABORTED`。未覆盖取消时实际已成功的情况 |
-| 本机 HTTP | 两个 Delphi 目标的 `THTTPClient.Get`、Indy 及 FPC 的 `TFPHTTPClient.Get` 均等待延迟响应。两个 Delphi 目标的 `BeginGet` 提前返回，本次回调均在其他线程执行 |
-| CrossSocket | 前次 Delphi Win32/Win64 本机 WebSocket 测试共完成 768 次往返，另观察到同步失败回调。该版本在 FPC 3.2.2 下未通过编译，适配器与共同内核分开验收 |
-| SQLite WAL | Delphi FireDAC 和 FPC SQLDB 在独立测试库用两个连接交错执行。未提交数据对另一连接不可见，第二写者遇锁，提交、回滚和释放后再写符合预期。未做多线程压力测试 |
-| FireDAC 异步 | 两个 Delphi 控制台目标用 `amAsync` 和 `fmAll`，`Open` 提前返回。主线程暂停同步处理时未收到 `AfterOpen`，恢复 `CheckSynchronize` 后在主线程收到通知。其他宿主需另验 |
+| Files and streams, all three targets | With `TFileStream`, `TBufferedFileStream`, `TMemoryStream`, and `TBytesStream`, interleaved changes to `Position` altered the read location. Restoring the original offset yielded the correct data. |
+| Windows IOCP, all three targets | Each target read 8 blocks of 4 KiB at independent offsets. All 24 reads passed. Cancelling in-flight reads on named pipes yielded `ERROR_OPERATION_ABORTED` in 48 cases. The tests did not cover an operation that had already succeeded when cancellation was requested. |
+| Local HTTP | `THTTPClient.Get` and Indy on both Delphi targets and `TFPHTTPClient.Get` on FPC waited for a delayed response. `BeginGet` returned early on both Delphi targets. All observed callbacks ran on other threads in this run. |
+| CrossSocket | Earlier local WebSocket tests on Delphi Win32 and Win64 completed 768 round trips in total. A synchronous failure callback was also observed. This version failed to compile under FPC 3.2.2. Verify the adapter separately from the shared core. |
+| SQLite WAL | Delphi FireDAC and FPC SQLDB each interleaved operations from two connections in an isolated test database. Uncommitted data was invisible to the other connection. The second writer encountered a lock. Commit, rollback, and writing again after release behaved as expected. Multithreaded stress tests are pending. |
+| Asynchronous FireDAC | With `amAsync` and `fmAll` on both Delphi console targets, `Open` returned early. No `AfterOpen` arrived while the main thread paused synchronization processing. The main thread received the notification once `CheckSynchronize` resumed. Other hosts require separate verification. |
 
-**二次复评核实与修订记录（2026-12-26）。** 对照源码逐项复核 Codex 二次复评，全部 3 项高优先级（P1）及 5 项设计补充（P2）均确认成立并已写入对应章节：
-- 已源码核实：`MWQ.ThreadPool.Common.pas` 中 `_CancelByOwner`（2123–2156）仅遍历 `FQueues` 未覆盖 `FQuotaQueues`；`_Stop(False)`（2198–2254）不等待也不清队却置 `FStopped := True`；清队时在 `FQueueLocks[P]` / `FQuotaCS` 锁内释放任务接口。
-- 已源码核实：`FMX.SymbolProvider.pas` 中 `FPendingSimulationTasks[ASymbol] := LTask`（27597）按股票代码覆盖；17862（组合回测跳过）、17873（MCP Action 退出）、17893（`{$IFDEF CLIENT_BUILD}`）条件均成立。
-- 已存在候选组件：`MWQ_MiscPack/src/Pool/MWQ.Pool.VyukovMPSCQueue.pas` 已存在，留待 M5 压测确认为瓶颈后再评估引入与跨编译器适配。
-- 已修订：`Poll` 有限批次与返回契约、`Wakeup` 禁内联与宿主适配器拆分（不依赖 `TThread.Queue` / `ForceQueue` 必然异步）、Inbox 分阶段锁/预留策略、`TCoroContext` 生命周期、`IsCurrentWait` 零代数防御与示例、`TCoroFutureStatus`/`TCoroWaitResult` 枚举拆分、M4 同标的覆盖回归。
+**Second review and revisions (2026-12-26)** The source review confirmed all 3 high-priority findings (P1) and 5 design additions (P2) from the second Codex review. The relevant sections incorporate them.
+- Source checks in `MWQ.ThreadPool.Common.pas` confirmed that `_CancelByOwner` (2123–2156) scans only `FQueues` and skips `FQuotaQueues`. The `_Stop(False)` path (2198–2254) sets `FStopped := True` without waiting or draining the queues. When the queues are drained, task interfaces are released under `FQueueLocks[P]` / `FQuotaCS`.
+- Source checks in `FMX.SymbolProvider.pas` confirmed that `FPendingSimulationTasks[ASymbol] := LTask` (27597) replaces entries by symbol. The review also confirmed the conditions at 17862 (portfolio backtest skips), 17873 (MCP action exits), and 17893 (`{$IFDEF CLIENT_BUILD}`).
+- The existing `MWQ_MiscPack/src/Pool/MWQ.Pool.VyukovMPSCQueue.pas` is a candidate for reuse. Assess adoption and cross-compiler support only if M5 stress tests confirm a bottleneck.
+- Revisions cover bounded batches and return values for `Poll`, the ban on inline dispatch from `Wakeup`, separate host adapters that do not assume `TThread.Queue` / `ForceQueue` always run asynchronously, the staged inbox locking and reservation strategy, `TCoroContext` lifetime, the zero-generation check and example for `IsCurrentWait`, separate `TCoroFutureStatus` / `TCoroWaitResult` enumerations, and M4 regression tests for same-symbol replacement.
 
-**部署前复核。** 扩大 SQLite 并发前，通过 Repository 核对宿主实际加载的 SQLite 版本、
-WAL 模式及写入与 checkpoint 的并发路径。探针中的 3.42.0 和 3.8.10.2 仅代表测试环境。
-对照 [SQLite WAL 文档第 11 节](https://www.sqlite.org/wal.html#the_wal_reset_bug) 核查 WAL-reset 修复。
-选用异步后端时，按 [Windows 取消完成规则](https://learn.microsoft.com/en-us/windows/win32/api/ioapiset/nf-ioapiset-cancelioex)
-及 [Embarcadero 的 FireDAC 异步示例](https://github.com/Embarcadero/RADStudio12Demos/blob/main/Object%20Pascal/Database/FireDAC/Samples/Phys%20Layer/IFDPhysCommand/Async/readme.md) 检查实际驱动行为。
+**Predeployment review** Before increasing SQLite concurrency, use the repository layer to check the SQLite version actually loaded by the host,
+WAL mode, and the paths where writes and checkpoints run concurrently. Versions 3.42.0 and 3.8.10.2 reflect only the probe environments.
+Check for the WAL-reset fix against [section 11 of the SQLite WAL documentation](https://www.sqlite.org/wal.html#the_wal_reset_bug).
+When choosing an asynchronous backend, verify the actual driver's behavior against the [Windows cancellation and completion rules](https://learn.microsoft.com/en-us/windows/win32/api/ioapiset/nf-ioapiset-cancelioex)
+and [Embarcadero's asynchronous FireDAC example](https://github.com/Embarcadero/RADStudio12Demos/blob/main/Object%20Pascal/Database/FireDAC/Samples/Phys%20Layer/IFDPhysCommand/Async/readme.md).
 
-### 10.2 M1 建立测试入口后的编译命令
+### 10.2 M1 build commands after adding the test entry point
 
-在已加载 RAD Studio 命令行环境、当前目录为 `MWQ_Coroutine` 根目录的 PowerShell 中运行。以下命令针对拟建的共同测试入口，EXE 和编译单元输出到本次新建的临时子目录。
+Run the following in PowerShell from the `MWQ_Coroutine` repository root with the RAD Studio command-line environment loaded. The commands target the planned shared test entry point and direct executables and compiled units to a new temporary subdirectory for this run.
 
 ```powershell
 $work = New-Item -ItemType Directory -Path (Join-Path 'X:\temp' ('coro-' + [guid]::NewGuid().ToString('N')))
@@ -381,16 +398,16 @@ foreach ($target in 'dcc32', 'dcc64', 'fpc') {
     } else {
         & $target -B -NSSystem '-Usrc;tests\common' "-N0$out" "-E$out" tests\CoroTests.dpr
     }
-    if ($LASTEXITCODE -ne 0) { throw "$target 编译失败" }
+    if ($LASTEXITCODE -ne 0) { throw "$target compilation failed" }
     & (Join-Path $out 'CoroTests.exe')
-    if ($LASTEXITCODE -ne 0) { throw "$target 用例失败" }
+    if ($LASTEXITCODE -ne 0) { throw "$target tests failed" }
 }
 ```
 
-预期三次编译和执行的退出码均为 0，实际运行用例数大于零，FPC HeapTrc 无遗留块。Delphi 另跑启用 FastMM 检测的配置。核对输出路径并保存结论后，按项目约定用 `I:\cleanup_sub.ps1` 清理本次创建的 `$work.FullName`，用 `Test-Path` 确认目录已移除。
+Expect exit code 0 for compilation and execution on all three targets, at least one test executed, and no outstanding blocks in FPC HeapTrc. Also run a Delphi configuration with FastMM checks enabled. After verifying the output paths and recording the results, follow the project convention and use `I:\cleanup_sub.ps1` to clean up only the `$work.FullName` directory created for this run. Confirm its removal with `Test-Path`.
 
-### 10.3 每次验收保留的证据
+### 10.3 Evidence to keep for each acceptance run
 
-- [ ] 记录各仓库提交号、编译器版本、目标平台、测试开关和失败用例。分别报告编译、运行、内存检查与宿主集成结果。
-- [ ] M4 构建 `MWQ_StockPack/DXUnitTests/Pjt_StockPack_DXTest.dproj` 和 `TradeHub/client/TradeHub.dproj`，使用隔离输出，确认新增测试确实被发现并运行。记录两次沙箱回放的标识、数据覆盖和首处差异。
-- [ ] 获授权提交时，每个里程碑按功能拆分，只提交对应逻辑，提交前核对文件编码与暂存差异，遵循项目中英文 Conventional Commits 约定。未完成的阶段保留未勾选状态。
+- [ ] Record each repository's commit ID, compiler version, target platform, test flags, and failing cases. Report build, execution, memory checks, and host integration results separately.
+- [ ] In M4, build `MWQ_StockPack/DXUnitTests/Pjt_StockPack_DXTest.dproj` and `TradeHub/client/TradeHub.dproj` with isolated output directories. Confirm that the new tests are discovered and run. Record both sandbox replay IDs, data coverage, and the first difference.
+- [ ] When authorized to commit, split each milestone by feature and include only the relevant work. Review file encodings and staged diffs before committing. Follow the project's bilingual English and Chinese Conventional Commits convention. Leave unfinished stages unchecked.
