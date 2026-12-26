@@ -67,6 +67,12 @@ msgstr "FAIL"
 msgid "File I/O (Concurrent Read/Write)"
 msgstr "File I/O (Concurrent Read/Write)"
 
+msgid "IOCP File Read (64 Overlapped Blocks)"
+msgstr "IOCP File Read (64 Overlapped Blocks)"
+
+msgid "IOCP Named Pipes (64 Concurrent)"
+msgstr "IOCP Named Pipes (64 Concurrent)"
+
 msgid "Stream (Memory Copy & Seek)"
 msgstr "Stream (Memory Copy & Seek)"
 
@@ -108,6 +114,9 @@ msgstr "WebSocket (Echo Loopback)"
 
 msgid "Producer-Consumer (Multi-Task)"
 msgstr "Producer-Consumer (Multi-Task)"
+
+msgid "Scheduler (Timer & Cancel Storm)"
+msgstr "Scheduler (Timer & Cancel Storm)"
 
 msgid "Ticks: %d | Max Stall Trad: %.1f ms | Coro: %.1f ms"
 msgstr "Ticks: %d | Max Stall Trad: %.1f ms | Coro: %.1f ms"

@@ -26,7 +26,8 @@ MWQ_Coroutine 是面向 Delphi 和 Free Pascal（含 Lazarus）的通用无栈�
 - **暂缓：** M4 TradeHub 宿主试点暂缓，保持 TradeHub、`MWQ_StockPack` 与 `MWQ_ThreadPool` 原状稳定运行。
 - **跨平台原生 SQLite 适配器（`v1.3.0-sqlite-native`）：** 新增零外部依赖的 `adapters/MWQ.Coroutine.SqliteNative.pas`（`TCoroSqliteConn`、支持 `Reset` 复用的 `TCoroSqliteStmt`、`TCoroSqlitePool`），通过 `cdecl` C ABI 动态加载 `sqlite3.dll`（Windows）或 `libsqlite3.so`/`libsqlite3.dylib`（POSIX/Android），同时支持 Delphi 与 FPC/Lazarus。已将 `dsSqliteNative` 接入全部 5 个 GUI Demo（不改动 `src/`）：480 次 WAL 写读实测 Delphi Win64 仅 **`6.13 / 10.03 ms`**（比每次重开 FireDAC 快 **138x / 334x**，比 `ZSqlitePool` 快 **3.9x**），FPC/Lazarus Win64 仅 **`4.00 / 12.00 ms`**。
 - **JSON 对照（`dsJsonFast` + 可选 `-dUSE_NESLIB_JSON`）：** 新增全 5 目标通用的零分配 UTF-8 栈缓冲 + 指针扫描 JSON 与可选 `Neslib.Json`（`D:\rad\Neslib.Json;D:\rad\Neslib`）。61,440 次往返 Win64 实测：`System.JSON` `190.86 / 210.20 ms` → `Neslib.Json` DOM `98.49 / 113.38 ms` → 零分配 UTF-8 指针 **`1.65 / 1.34 ms`**（协程快 **157x**，多核加速 `1.23x`）。全部 5 个 GUI 目标 `Failed=0`。
-- **状态：** 已在 `v1.3.0-sqlite-native` 暂停，待确认后进入第二阶段（M6 Pascal 源码转换器）。
+- **Windows IOCP 适配器与第一阶段完整 Demo（`v1.4.0-phase1-complete`）：** 新增可选 `adapters/MWQ.Coroutine.IOCP.pas`（`TCoroIocpEngine`、`GetQueuedCompletionStatusEx` 批量收割、池化 `TCoroIocpOp`、`CancelIoEx`，`src/` 零改动），并在全部 5 个 GUI 目标加入 `dsIocpFile`、`dsIocpPipes`、`dsTimerCancel`（`VCL32`/`FMX32`/`LAZ64` `16/16`；`VCL64`/`FMX64` 含可选宏 `18/18`，全部 `Failed=0` 零警告）。`IOCP 命名管道（64 路并发）` 仅用 1 个 IOCP 线程跑出 **`979–992 ms` → `13.7–15.8 ms`（`62.7x–71.6x`）**。
+- **状态：** 第一阶段已完成并在 `v1.4.0-phase1-complete` 暂停，待确认后进入第二阶段（M6 Pascal 源码转换器）。
 
 ## 开发计划与进度
 

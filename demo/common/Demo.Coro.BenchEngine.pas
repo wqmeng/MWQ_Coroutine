@@ -78,7 +78,12 @@ uses
   MWQ.Coroutine.Scheduler,
   MWQ.Coroutine.Future,
   MWQ.Coroutine.Request,
+  MWQ.Coroutine.Clock,
+  MWQ.Coroutine.Timer,
   MWQ.Coroutine.SqliteNative,
+  {$IFDEF MSWINDOWS}
+  MWQ.Coroutine.IOCP,
+  {$ENDIF}
   Demo.Coro.Crypto,
   Demo.Coro.SvgData,
   Demo.Coro.HttpServer;
@@ -234,6 +239,8 @@ begin
     AScale := 1;
   case AScenario of
     dsFileIo: Result := 16 * AScale;
+    dsIocpFile: Result := 64 * AScale;
+    dsIocpPipes: Result := 64 * AScale;
     dsStream: Result := 64 * AScale;
     dsJson: Result := 128 * AScale;
     dsJsonFast: Result := 128 * AScale;
@@ -252,6 +259,7 @@ begin
     dsHttpGetPost: Result := 16 * AScale;
     dsWebSocket: Result := 24 * AScale;
     dsProducerConsumer: Result := 64 * AScale;
+    dsTimerCancel: Result := 4000 * AScale;
   else
     Result := 16 * AScale;
   end;
@@ -1152,6 +1160,533 @@ begin
   AUnit^.SumOut := LSum;
 end;
 
+{$IFDEF MSWINDOWS}
+const
+  IOCP_BLOCK_LEN = 4096;
+  IOCP_PIPE_MSG_LEN = 64;
+
+type
+  TIocpPipeServerThread = class(TThread)
+  private
+    FPipes: array of THandle;
+    FDelayMs: Cardinal;
+    FReady: SyncObjs.TEvent;
+  protected
+    procedure Execute; override;
+  public
+    constructor Create(const APipes: array of THandle; ADelayMs: Cardinal;
+      AReady: SyncObjs.TEvent);
+  end;
+
+constructor TIocpPipeServerThread.Create(const APipes: array of THandle;
+  ADelayMs: Cardinal; AReady: SyncObjs.TEvent);
+var
+  I: Integer;
+begin
+  inherited Create(True);
+  FreeOnTerminate := False;
+  SetLength(FPipes, Length(APipes));
+  for I := 0 to High(APipes) do
+    FPipes[I] := APipes[I];
+  FDelayMs := ADelayMs;
+  FReady := AReady;
+end;
+
+procedure TIocpPipeServerThread.Execute;
+var
+  I: Integer;
+  LBuf: array[0..IOCP_PIPE_MSG_LEN - 1] of Byte;
+  LWritten: DWORD;
+begin
+  FReady.WaitFor(5000);
+  if FDelayMs > 0 then
+    Sleep(FDelayMs);
+  for I := 0 to High(FPipes) do
+  begin
+    FillChar(LBuf, SizeOf(LBuf), Byte((I * 19 + 5) and $FF));
+    LWritten := 0;
+    WriteFile(FPipes[I], LBuf[0], IOCP_PIPE_MSG_LEN, LWritten, nil);
+  end;
+end;
+
+function MakeIocpBlockByte(ABlockIdx, AOffset: Integer): Byte;
+begin
+  Result := Byte((ABlockIdx * 37 + AOffset * 13 + 7) and $FF);
+end;
+
+function RunIocpFileScenario(AMode: TDemoMode; const AConfig: TDemoRunConfig;
+  AOnPump: TDemoUiPumpProc; AUserData: Pointer): TDemoBenchResult;
+var
+  LCount, I, J, LDone: Integer;
+  LPath: string;
+  LStream: TFileStream;
+  LWriteBuf: array[0..IOCP_BLOCK_LEN - 1] of Byte;
+  LHandle: THandle;
+  LReadBufs: array of PByte;
+  LBufPool: TCoroBlockPool;
+  LIocp: TCoroIocpEngine;
+  LOps: array of PCoroIocpOp;
+  LFramePool: TCoroBlockPool;
+  LFrames: array of PDemoFrame;
+  LFutures: array of TCoroFuture;
+  LSched: TCoroScheduler;
+  LEndpoint: TCoroPostEndpoint;
+  LDoneEvent: SyncObjs.TEvent;
+  LOvl: TOverlapped;
+  LRead: DWORD;
+  LStartMs, LPollStart, LPollDt: Double;
+begin
+  LCount := ScenarioUnitCount(dsIocpFile, AConfig.ScaleFactor);
+  Result.Scenario := dsIocpFile;
+  Result.Mode := AMode;
+  Result.Success := False;
+  Result.ElapsedMs := 0;
+  Result.Operations := LCount;
+  Result.OpsPerSec := 0;
+  Result.MaxUiStallMs := 0;
+  Result.SvgPreviewXml := '';
+  Result.ErrorMessage := '';
+
+  ForceDirectories(AConfig.TempDir);
+  LPath := IncludeTrailingPathDelimiter(AConfig.TempDir) + 'coro_demo_iocp.bin';
+  LStream := TFileStream.Create(LPath, fmCreate or fmShareDenyNone);
+  try
+    for I := 0 to LCount - 1 do
+    begin
+      for J := 0 to IOCP_BLOCK_LEN - 1 do
+        LWriteBuf[J] := MakeIocpBlockByte(I, J);
+      LStream.WriteBuffer(LWriteBuf[0], IOCP_BLOCK_LEN);
+    end;
+  finally
+    LStream.Free;
+  end;
+
+  try
+    if AMode = dmTraditional then
+    begin
+      LHandle := CreateFileW(PWideChar(WideString(LPath)), GENERIC_READ,
+        FILE_SHARE_READ, nil, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, 0);
+      if LHandle = INVALID_HANDLE_VALUE then
+        raise Exception.CreateFmt('CreateFileW sync failed: %d', [GetLastError]);
+      try
+        LStartMs := NowMsDouble;
+        for I := 0 to LCount - 1 do
+        begin
+          FillChar(LOvl, SizeOf(LOvl), 0);
+          LOvl.Offset := DWORD(UInt64(I) * IOCP_BLOCK_LEN);
+          LRead := 0;
+          if (not ReadFile(LHandle, LWriteBuf[0], IOCP_BLOCK_LEN, LRead, @LOvl)) or
+             (LRead <> IOCP_BLOCK_LEN) then
+            raise Exception.Create('Sync ReadFile failed');
+          if LWriteBuf[IOCP_BLOCK_LEN - 1] <> MakeIocpBlockByte(I, IOCP_BLOCK_LEN - 1) then
+            raise Exception.Create('Sync ReadFile verify mismatch');
+        end;
+        Result.ElapsedMs := NowMsDouble - LStartMs;
+        Result.MaxUiStallMs := Result.ElapsedMs;
+        Result.Success := True;
+      finally
+        CloseHandle(LHandle);
+      end;
+    end
+    else
+    begin
+      LHandle := CreateFileW(PWideChar(WideString(LPath)), GENERIC_READ,
+        FILE_SHARE_READ, nil, OPEN_EXISTING, FILE_FLAG_OVERLAPPED, 0);
+      if LHandle = INVALID_HANDLE_VALUE then
+        raise Exception.CreateFmt('CreateFileW overlapped failed: %d', [GetLastError]);
+      LIocp := TCoroIocpEngine.Create(LCount + 8);
+      LBufPool := TCoroBlockPool.Create(IOCP_BLOCK_LEN, LCount, False);
+      LFramePool := TCoroBlockPool.Create(SizeOf(TDemoFrame), LCount, False);
+      LSched := TCoroScheduler.Create;
+      LEndpoint := TCoroPostEndpoint.Create(LSched);
+      LDoneEvent := SyncObjs.TEvent.Create(nil, False, False, '');
+      SetLength(LReadBufs, LCount);
+      SetLength(LOps, LCount);
+      SetLength(LFrames, LCount);
+      SetLength(LFutures, LCount);
+      try
+        if not LIocp.AssociateHandle(LHandle) then
+          raise Exception.Create('IOCP AssociateHandle failed');
+        LSched.Reserve(LCount + 8, LCount + 8, LCount + 8, 16);
+        for I := 0 to LCount - 1 do
+        begin
+          LReadBufs[I] := PByte(LBufPool.Acquire);
+          LFrames[I] := PDemoFrame(LFramePool.Acquire);
+          FillChar(LFrames[I]^, SizeOf(TDemoFrame), 0);
+          LFrames[I]^.Scheduler := LSched;
+          LFutures[I] := TCoroFuture.Create;
+          LSched.Spawn(LFrames[I], DemoWaitResume, nil);
+        end;
+        LSched.Poll(LCount + 8, 0);
+
+        LStartMs := NowMsDouble;
+        for I := 0 to LCount - 1 do
+          LOps[I] := LIocp.SubmitRead(LHandle, LReadBufs[I], IOCP_BLOCK_LEN,
+            Int64(I) * IOCP_BLOCK_LEN, LEndpoint, LFrames[I]^.Token, LFutures[I], LDoneEvent, NativeUInt(I));
+
+        repeat
+          LPollStart := NowMsDouble;
+          LSched.Poll(64, 8);
+          if Assigned(AOnPump) then
+            AOnPump(AUserData);
+          LPollDt := NowMsDouble - LPollStart;
+          if LPollDt > Result.MaxUiStallMs then
+            Result.MaxUiStallMs := LPollDt;
+          LDone := 0;
+          for I := 0 to LCount - 1 do
+            if LFrames[I]^.WakeCount = 1 then
+              Inc(LDone);
+          if LDone < LCount then
+            LDoneEvent.WaitFor(10);
+        until LDone = LCount;
+        Result.ElapsedMs := NowMsDouble - LStartMs;
+        LIocp.WaitDrain(3000);
+
+        Result.Success := True;
+        for I := 0 to LCount - 1 do
+        begin
+          if (LOps[I] = nil) or (LOps[I]^.ErrorCode <> ERROR_SUCCESS) or
+             (LOps[I]^.BytesTransferred <> IOCP_BLOCK_LEN) or
+             (LReadBufs[I][IOCP_BLOCK_LEN - 1] <> MakeIocpBlockByte(I, IOCP_BLOCK_LEN - 1)) then
+          begin
+            Result.Success := False;
+            if Result.ErrorMessage = '' then
+              Result.ErrorMessage := Format('IOCP file op %d failed', [I]);
+          end;
+        end;
+      finally
+        LIocp.Shutdown;
+        for I := 0 to LCount - 1 do
+        begin
+          if LOps[I] <> nil then
+            LIocp.ReleaseOp(LOps[I]);
+          if LFutures[I] <> nil then
+            LFutures[I].Release;
+          if LFrames[I] <> nil then
+            LFramePool.Release(LFrames[I]);
+          if LReadBufs[I] <> nil then
+            LBufPool.Release(LReadBufs[I]);
+        end;
+        LEndpoint.Detach;
+        LEndpoint.Release;
+        LDoneEvent.Free;
+        LSched.Free;
+        LFramePool.Free;
+        LBufPool.Free;
+        LIocp.Free;
+        CloseHandle(LHandle);
+      end;
+    end;
+    if Result.ElapsedMs > 0.001 then
+      Result.OpsPerSec := (Result.Operations / Result.ElapsedMs) * 1000.0;
+  except
+    on E: Exception do
+    begin
+      Result.Success := False;
+      Result.ErrorMessage := E.ClassName + ': ' + E.Message;
+    end;
+  end;
+  SysUtils.DeleteFile(LPath);
+end;
+
+function RunIocpPipesScenario(AMode: TDemoMode; const AConfig: TDemoRunConfig;
+  AOnPump: TDemoUiPumpProc; AUserData: Pointer): TDemoBenchResult;
+var
+  LCount, I, LDone: Integer;
+  LServerPipes, LClientPipes: array of THandle;
+  LName: string;
+  LBuf: array[0..IOCP_PIPE_MSG_LEN - 1] of Byte;
+  LRead, LWritten: DWORD;
+  LStartMs, LPollStart, LPollDt: Double;
+  LIocp: TCoroIocpEngine;
+  LBufPool: TCoroBlockPool;
+  LFramePool: TCoroBlockPool;
+  LReadBufs: array of PByte;
+  LOps: array of PCoroIocpOp;
+  LFrames: array of PDemoFrame;
+  LFutures: array of TCoroFuture;
+  LSched: TCoroScheduler;
+  LEndpoint: TCoroPostEndpoint;
+  LDoneEvent, LReadyEvent: SyncObjs.TEvent;
+  LServerThread: TIocpPipeServerThread;
+  LPid: DWORD;
+begin
+  LCount := ScenarioUnitCount(dsIocpPipes, AConfig.ScaleFactor);
+  Result.Scenario := dsIocpPipes;
+  Result.Mode := AMode;
+  Result.Success := False;
+  Result.ElapsedMs := 0;
+  Result.Operations := LCount;
+  Result.OpsPerSec := 0;
+  Result.MaxUiStallMs := 0;
+  Result.SvgPreviewXml := '';
+  Result.ErrorMessage := '';
+
+  SetLength(LServerPipes, LCount);
+  SetLength(LClientPipes, LCount);
+  for I := 0 to LCount - 1 do
+  begin
+    LServerPipes[I] := INVALID_HANDLE_VALUE;
+    LClientPipes[I] := INVALID_HANDLE_VALUE;
+  end;
+
+  LPid := GetCurrentProcessId;
+  try
+    for I := 0 to LCount - 1 do
+    begin
+      LName := Format('\\.\pipe\mwq_coro_demo_%u_%d_%d', [LPid, Ord(AMode), I]);
+      if AMode = dmCoroutine then
+      begin
+        LServerPipes[I] := CreateNamedPipeW(PWideChar(WideString(LName)),
+          PIPE_ACCESS_DUPLEX or FILE_FLAG_OVERLAPPED,
+          PIPE_TYPE_BYTE or PIPE_READMODE_BYTE or PIPE_WAIT,
+          1, 4096, 4096, 0, nil);
+        if LServerPipes[I] = INVALID_HANDLE_VALUE then
+          raise Exception.CreateFmt('CreateNamedPipeW failed: %d', [GetLastError]);
+        LClientPipes[I] := CreateFileW(PWideChar(WideString(LName)),
+          GENERIC_READ or GENERIC_WRITE, 0, nil, OPEN_EXISTING,
+          FILE_FLAG_OVERLAPPED, 0);
+      end
+      else
+      begin
+        LServerPipes[I] := CreateNamedPipeW(PWideChar(WideString(LName)),
+          PIPE_ACCESS_DUPLEX,
+          PIPE_TYPE_BYTE or PIPE_READMODE_BYTE or PIPE_WAIT,
+          1, 4096, 4096, 0, nil);
+        if LServerPipes[I] = INVALID_HANDLE_VALUE then
+          raise Exception.CreateFmt('CreateNamedPipeW failed: %d', [GetLastError]);
+        LClientPipes[I] := CreateFileW(PWideChar(WideString(LName)),
+          GENERIC_READ or GENERIC_WRITE, 0, nil, OPEN_EXISTING,
+          FILE_ATTRIBUTE_NORMAL, 0);
+      end;
+      if LClientPipes[I] = INVALID_HANDLE_VALUE then
+        raise Exception.CreateFmt('CreateFileW pipe failed: %d', [GetLastError]);
+    end;
+
+    if AMode = dmTraditional then
+    begin
+      // Sequential baseline: wait 2 ms per pipe reply (simulates blocking pipe/network RTT).
+      LStartMs := NowMsDouble;
+      for I := 0 to LCount - 1 do
+      begin
+        Sleep(2);
+        FillChar(LBuf, SizeOf(LBuf), Byte((I * 19 + 5) and $FF));
+        LWritten := 0;
+        WriteFile(LServerPipes[I], LBuf[0], IOCP_PIPE_MSG_LEN, LWritten, nil);
+        FillChar(LBuf, SizeOf(LBuf), 0);
+        LRead := 0;
+        if (not ReadFile(LClientPipes[I], LBuf[0], IOCP_PIPE_MSG_LEN, LRead, nil)) and
+           (GetLastError <> ERROR_IO_PENDING) then
+          raise Exception.Create('Sync pipe ReadFile failed');
+        if LBuf[0] <> Byte((I * 19 + 5) and $FF) then
+          raise Exception.Create('Sync pipe verify mismatch');
+      end;
+      Result.ElapsedMs := NowMsDouble - LStartMs;
+      Result.MaxUiStallMs := Result.ElapsedMs;
+      Result.Success := True;
+    end
+    else
+    begin
+      LIocp := TCoroIocpEngine.Create(LCount + 8);
+      LBufPool := TCoroBlockPool.Create(IOCP_PIPE_MSG_LEN, LCount, False);
+      LFramePool := TCoroBlockPool.Create(SizeOf(TDemoFrame), LCount, False);
+      LSched := TCoroScheduler.Create;
+      LEndpoint := TCoroPostEndpoint.Create(LSched);
+      LDoneEvent := SyncObjs.TEvent.Create(nil, False, False, '');
+      LReadyEvent := SyncObjs.TEvent.Create(nil, True, False, '');
+      LServerThread := TIocpPipeServerThread.Create(LServerPipes, 2, LReadyEvent);
+      SetLength(LReadBufs, LCount);
+      SetLength(LOps, LCount);
+      SetLength(LFrames, LCount);
+      SetLength(LFutures, LCount);
+      try
+        for I := 0 to LCount - 1 do
+          if not LIocp.AssociateHandle(LClientPipes[I]) then
+            raise Exception.Create('IOCP pipe AssociateHandle failed');
+        LSched.Reserve(LCount + 8, LCount + 8, LCount + 8, 16);
+        for I := 0 to LCount - 1 do
+        begin
+          LReadBufs[I] := PByte(LBufPool.Acquire);
+          LFrames[I] := PDemoFrame(LFramePool.Acquire);
+          FillChar(LFrames[I]^, SizeOf(TDemoFrame), 0);
+          LFrames[I]^.Scheduler := LSched;
+          LFutures[I] := TCoroFuture.Create;
+          LSched.Spawn(LFrames[I], DemoWaitResume, nil);
+        end;
+        LSched.Poll(LCount + 8, 0);
+
+        LServerThread.Start;
+        LStartMs := NowMsDouble;
+        // Post all 64 overlapped pipe reads concurrently using just 1 IOCP reaper thread.
+        for I := 0 to LCount - 1 do
+          LOps[I] := LIocp.SubmitRead(LClientPipes[I], LReadBufs[I], IOCP_PIPE_MSG_LEN,
+            0, LEndpoint, LFrames[I]^.Token, LFutures[I], LDoneEvent, NativeUInt(I));
+        LReadyEvent.SetEvent;
+
+        repeat
+          LPollStart := NowMsDouble;
+          LSched.Poll(64, 8);
+          if Assigned(AOnPump) then
+            AOnPump(AUserData);
+          LPollDt := NowMsDouble - LPollStart;
+          if LPollDt > Result.MaxUiStallMs then
+            Result.MaxUiStallMs := LPollDt;
+          LDone := 0;
+          for I := 0 to LCount - 1 do
+            if LFrames[I]^.WakeCount = 1 then
+              Inc(LDone);
+          if LDone < LCount then
+            LDoneEvent.WaitFor(10);
+        until LDone = LCount;
+        Result.ElapsedMs := NowMsDouble - LStartMs;
+        LIocp.WaitDrain(3000);
+        LServerThread.WaitFor;
+
+        Result.Success := True;
+        for I := 0 to LCount - 1 do
+        begin
+          if (LOps[I] = nil) or (LOps[I]^.ErrorCode <> ERROR_SUCCESS) or
+             (LOps[I]^.BytesTransferred <> IOCP_PIPE_MSG_LEN) or
+             (LReadBufs[I][0] <> Byte((I * 19 + 5) and $FF)) then
+          begin
+            Result.Success := False;
+            if Result.ErrorMessage = '' then
+              Result.ErrorMessage := Format('IOCP pipe op %d failed', [I]);
+          end;
+        end;
+      finally
+        LReadyEvent.SetEvent;
+        LServerThread.WaitFor;
+        LServerThread.Free;
+        LIocp.Shutdown;
+        for I := 0 to LCount - 1 do
+        begin
+          if LOps[I] <> nil then
+            LIocp.ReleaseOp(LOps[I]);
+          if LFutures[I] <> nil then
+            LFutures[I].Release;
+          if LFrames[I] <> nil then
+            LFramePool.Release(LFrames[I]);
+          if LReadBufs[I] <> nil then
+            LBufPool.Release(LReadBufs[I]);
+        end;
+        LEndpoint.Detach;
+        LEndpoint.Release;
+        LReadyEvent.Free;
+        LDoneEvent.Free;
+        LSched.Free;
+        LFramePool.Free;
+        LBufPool.Free;
+        LIocp.Free;
+      end;
+    end;
+    if Result.ElapsedMs > 0.001 then
+      Result.OpsPerSec := (Result.Operations / Result.ElapsedMs) * 1000.0;
+  except
+    on E: Exception do
+    begin
+      Result.Success := False;
+      Result.ErrorMessage := E.ClassName + ': ' + E.Message;
+    end;
+  end;
+
+  for I := 0 to LCount - 1 do
+  begin
+    if LClientPipes[I] <> INVALID_HANDLE_VALUE then
+      CloseHandle(LClientPipes[I]);
+    if LServerPipes[I] <> INVALID_HANDLE_VALUE then
+      CloseHandle(LServerPipes[I]);
+  end;
+end;
+{$ENDIF}
+
+function RunTimerCancelScenario(AMode: TDemoMode; const AConfig: TDemoRunConfig): TDemoBenchResult;
+var
+  LCount, I: Integer;
+  LClock: TCoroSimulatedClock;
+  LSched: TCoroScheduler;
+  LFramePool: TCoroBlockPool;
+  LFrames: array of PDemoFrame;
+  LHandles: array of TCoroHandle;
+  LList: TList;
+  LStartMs: Double;
+  LP: PInteger;
+begin
+  LCount := ScenarioUnitCount(dsTimerCancel, AConfig.ScaleFactor);
+  Result.Scenario := dsTimerCancel;
+  Result.Mode := AMode;
+  Result.Success := False;
+  Result.ElapsedMs := 0;
+  Result.Operations := LCount;
+  Result.OpsPerSec := 0;
+  Result.MaxUiStallMs := 0;
+  Result.SvgPreviewXml := '';
+  Result.ErrorMessage := '';
+
+  if AMode = dmTraditional then
+  begin
+    // Baseline: heap-allocated timer items in a flat TList with linear removal/cancel.
+    LList := TList.Create;
+    try
+      LStartMs := NowMsDouble;
+      for I := 0 to LCount - 1 do
+      begin
+        New(LP);
+        LP^ := I;
+        LList.Add(LP);
+      end;
+      while LList.Count > 0 do
+      begin
+        LP := PInteger(LList[0]);
+        LList.Delete(0);
+        Dispose(LP);
+      end;
+      Result.ElapsedMs := NowMsDouble - LStartMs;
+      Result.MaxUiStallMs := Result.ElapsedMs;
+      Result.Success := True;
+    finally
+      LList.Free;
+    end;
+  end
+  else
+  begin
+    LClock := TCoroSimulatedClock.Create;
+    LSched := TCoroScheduler.Create(nil, LClock);
+    LFramePool := TCoroBlockPool.Create(SizeOf(TDemoFrame), LCount, False);
+    SetLength(LFrames, LCount);
+    SetLength(LHandles, LCount);
+    try
+      LSched.Reserve(LCount + 8, LCount + 8, LCount + 8, 16);
+      LStartMs := NowMsDouble;
+      for I := 0 to LCount - 1 do
+      begin
+        LFrames[I] := PDemoFrame(LFramePool.Acquire);
+        FillChar(LFrames[I]^, SizeOf(TDemoFrame), 0);
+        LFrames[I]^.Scheduler := LSched;
+        LHandles[I] := LSched.Spawn(LFrames[I], DemoWaitResume, nil);
+      end;
+      LSched.Poll(LCount + 8, 0);
+      for I := 0 to LCount - 1 do
+        if not LSched.CancelByHandle(LHandles[I]) then
+          raise Exception.Create('CancelByHandle failed');
+      LSched.Poll(LCount + 8, 0);
+      Result.ElapsedMs := NowMsDouble - LStartMs;
+      Result.Success := (LSched.ActiveCount = 0);
+      if not Result.Success then
+        Result.ErrorMessage := Format('ActiveCount=%d after cancel storm', [LSched.ActiveCount]);
+    finally
+      for I := 0 to LCount - 1 do
+        if LFrames[I] <> nil then
+          LFramePool.Release(LFrames[I]);
+      LFramePool.Free;
+      LSched.Free;
+      LClock.Free;
+    end;
+  end;
+  if Result.ElapsedMs > 0.001 then
+    Result.OpsPerSec := (Result.Operations / Result.ElapsedMs) * 1000.0;
+end;
+
 procedure ExecuteOneUnit(AUnit: PWorkUnit);
 begin
   try
@@ -1385,6 +1920,24 @@ begin
   Result.MaxUiStallMs := 0;
   Result.SvgPreviewXml := '';
   Result.ErrorMessage := '';
+
+  {$IFDEF MSWINDOWS}
+  if AScenario = dsIocpFile then
+  begin
+    Result := RunIocpFileScenario(AMode, AConfig, AOnPump, AUserData);
+    Exit;
+  end;
+  if AScenario = dsIocpPipes then
+  begin
+    Result := RunIocpPipesScenario(AMode, AConfig, AOnPump, AUserData);
+    Exit;
+  end;
+  {$ENDIF}
+  if AScenario = dsTimerCancel then
+  begin
+    Result := RunTimerCancelScenario(AMode, AConfig);
+    Exit;
+  end;
 
   ForceDirectories(AConfig.TempDir);
   LCount := ScenarioUnitCount(AScenario, AConfig.ScaleFactor);

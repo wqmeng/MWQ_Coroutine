@@ -427,6 +427,19 @@ FPC HeapTrc（`-gh`）实测 `2497 分配 / 2497 释放 / 0 未释放块`。短�
 
 结论：`Neslib.Json` DOM 单线程比 `System.JSON` 快约 **2x**，但 4 线程下依然受 DOM 堆分配锁竞争制约（`0.14x–0.87x`）；改用零分配栈缓冲 + 指针扫描后可提速 **100x–1598x** 并恢复正的多核扩展。全部 5 个 GUI 目标 `Failed=0`。
 
+**Windows IOCP 适配器与第一阶段完整 Demo（`adapters/MWQ.Coroutine.IOCP.pas`，`v1.4.0-phase1-complete`，2026-12-27）：**
+新增可选 `TCoroIocpEngine`（1 个 `GetQueuedCompletionStatusEx` 批量收割线程、池化 `TCoroIocpOp`、`CancelIoEx`，`src/` 零改动），并在全部 5 个 GUI 目标加入 `dsIocpFile`、`dsIocpPipes`、`dsTimerCancel`：
+
+| 目标 | `dsIocpFile`（64×4 KiB） | `dsIocpPipes`（64 路并发，1 IOCP 线程） | `dsTimerCancel`（4k 项） | 场景总数 |
+|---|---|---|---|---|
+| VCL32 | 0.14 / 1.46 ms | **992.13 / 15.82 ms（`62.70x`）** | 0.32 / 0.38 ms | `16/16`（`Failed=0`） |
+| FMX32 | 0.14 / 2.65 ms | **984.64 / 14.67 ms（`67.10x`）** | 0.32 / 0.41 ms | `16/16`（`Failed=0`） |
+| VCL64（含全部可选宏） | 0.13 / 1.27 ms | **980.73 / 14.35 ms（`68.35x`）** | **0.55 / 0.37 ms（`1.48x`）** | `18/18`（`Failed=0`） |
+| FMX64（含全部可选宏） | 0.12 / 0.25 ms | **978.88 / 13.67 ms（`71.61x`）** | **0.54 / 0.38 ms（`1.42x`）** | `18/18`（`Failed=0`） |
+| Lazarus Win64 | 0.12 / 0.27 ms | **978.79 / 14.04 ms（`69.71x`）** | **1.20 / 0.52 ms（`2.31x`）** | `16/16`（`Failed=0`） |
+
+注：命中系统页缓存的 256 KiB 小文件在 Windows 上直接同步返回更快（`0.12–0.14 ms` vs IOCP 往返 `0.25–2.65 ms`），而在高并发、带等待延迟的命名管道/Socket 场景中，仅用 **1 个 IOCP 线程**即可获得 **63x–72x** 加速。
+
 ## 9. M6　按需增加 Pascal 源码转换器
 
 **启动条件**　M4 的试点表明手写状态机在循环、嵌套等待或错误清理中反复出错，且 M1–M3 的运行接口已经稳定。用最小真实案例决定语法范围。宿主转换器不改变 DWScript 内部的暂停能力。

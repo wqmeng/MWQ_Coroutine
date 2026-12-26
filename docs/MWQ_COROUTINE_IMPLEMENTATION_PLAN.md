@@ -427,6 +427,19 @@ Added zero-dependency `dsJsonFast` (stack `array[0..255] of AnsiChar` serializer
 
 Finding: `Neslib.Json` DOM is ~2x faster than `System.JSON` single-threaded, yet still hits multi-thread allocator lock contention (`0.14x–0.87x`). Eliminating DOM heap allocations with stack buffers + pointer scanning delivers **100x–1500x** gains and positive multi-core scaling. All 5 GUI targets passed `Failed=0`.
 
+**Windows IOCP adapter & full Phase 1 demo suite (`adapters/MWQ.Coroutine.IOCP.pas`, `v1.4.0-phase1-complete`, 2026-12-27):**
+Added optional `TCoroIocpEngine` (one batching reaper thread via `GetQueuedCompletionStatusEx`, pooled `TCoroIocpOp`, `CancelIoEx`; `src/` untouched) plus `dsIocpFile`, `dsIocpPipes`, and `dsTimerCancel` scenarios across all 5 GUI targets:
+
+| Target | `dsIocpFile` (64×4 KiB) | `dsIocpPipes` (64 concurrent, 1 IOCP thread) | `dsTimerCancel` (4k ops) | Total Scenarios |
+|---|---|---|---|---|
+| VCL32 | 0.14 / 1.46 ms | **992.13 / 15.82 ms (`62.70x`)** | 0.32 / 0.38 ms | `16/16` (`Failed=0`) |
+| FMX32 | 0.14 / 2.65 ms | **984.64 / 14.67 ms (`67.10x`)** | 0.32 / 0.41 ms | `16/16` (`Failed=0`) |
+| VCL64 (full flags) | 0.13 / 1.27 ms | **980.73 / 14.35 ms (`68.35x`)** | **0.55 / 0.37 ms (`1.48x`)** | `18/18` (`Failed=0`) |
+| FMX64 (full flags) | 0.12 / 0.25 ms | **978.88 / 13.67 ms (`71.61x`)** | **0.54 / 0.38 ms (`1.42x`)** | `18/18` (`Failed=0`) |
+| Lazarus Win64 | 0.12 / 0.27 ms | **978.79 / 14.04 ms (`69.71x`)** | **1.20 / 0.52 ms (`2.31x`)** | `16/16` (`Failed=0`) |
+
+Note: Cached 256 KiB local file reads complete inline on Windows (`0.12–0.14 ms` sync vs `0.25–2.65 ms` IOCP round-trip), whereas high-concurrency latency-bound pipes/sockets yield **63x–72x** speedup with **1** reaper thread.
+
 ## 9. M6 — Add a Pascal source translator if needed
 
 **Entry criteria** Start when the M4 pilot shows repeated mistakes in handwritten state machines involving loops, nested waits, or error cleanup, and the M1–M3 runtime interfaces are stable. Use the smallest real example to define the syntax subset. Translating host code does not change where DWScript can suspend internally.

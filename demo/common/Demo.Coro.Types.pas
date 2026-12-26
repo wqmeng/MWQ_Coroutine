@@ -10,6 +10,8 @@ type
   /// <summary>Identifies one stress benchmark scenario in the demo suite.</summary>
   TDemoScenarioId = (
     dsFileIo,
+    dsIocpFile,
+    dsIocpPipes,
     dsStream,
     dsJson,
     dsJsonFast,
@@ -27,7 +29,8 @@ type
     {$ENDIF}
     dsHttpGetPost,
     dsWebSocket,
-    dsProducerConsumer
+    dsProducerConsumer,
+    dsTimerCancel
   );
 
   /// <summary>Execution mode compared side-by-side in the demo UI.</summary>
@@ -95,6 +98,8 @@ function ScenarioTitleKey(AScenario: TDemoScenarioId): string;
 begin
   case AScenario of
     dsFileIo: Result := 'File I/O (Concurrent Read/Write)';
+    dsIocpFile: Result := 'IOCP File Read (64 Overlapped Blocks)';
+    dsIocpPipes: Result := 'IOCP Named Pipes (64 Concurrent)';
     dsStream: Result := 'Stream (Memory Copy & Seek)';
     dsJson: Result := 'JSON (Serialize & Parse)';
     dsJsonFast: Result := 'JSON (Zero-Alloc UTF-8 Pointer)';
@@ -113,6 +118,7 @@ begin
     dsHttpGetPost: Result := 'HTTP GET/POST (Loopback)';
     dsWebSocket: Result := 'WebSocket (Echo Loopback)';
     dsProducerConsumer: Result := 'Producer-Consumer (Multi-Task)';
+    dsTimerCancel: Result := 'Scheduler (Timer & Cancel Storm)';
   else
     Result := 'Unknown Scenario';
   end;
