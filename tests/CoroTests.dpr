@@ -13,7 +13,8 @@ uses
     {$ENDIF}
   {$ENDIF}
   SysUtils,
-  Test.Coro.Runner;
+  Test.Coro.Runner,
+  Test.Coro.Core;
 
 procedure Runner_FailingCheck_ReportsFailure;
 begin
@@ -38,6 +39,9 @@ begin
   if ParamStr(1) = '--self-test-failure' then
     RunTest('Runner_FailingCheck_ReportsFailure', Runner_FailingCheck_ReportsFailure)
   else
+  begin
     RunTest('Runner_FailingCheck_PreservesMessage', Runner_FailingCheck_PreservesMessage);
+    RunCoreTests;
+  end;
   FinishTests;
 end.
