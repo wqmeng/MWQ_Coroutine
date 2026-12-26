@@ -9,286 +9,231 @@ interface
 uses
   SysUtils,
   Classes,
-  PScanner,
-  PasTree,
-  PParser,
-  MWQ.Coro.Diag;
+  MWQ.Coro.Diag,
+  MWQ.Coro.Lexer,
+  MWQ.Coro.Ast;
 
 type
-  /// <summary>Recorded location of a { @coroutine } marker comment.</summary>
-  TCoroMarker = record
-    FileName: string;
-    Line: Integer;
-    Col: Integer;
-  end;
-  TCoroMarkerArray = array of TCoroMarker;
+  TCoroRoutineAstArray = array of TCoroRoutineAst;
 
-  /// <summary>One coroutine procedure selected for state-machine lowering.</summary>
-  TCoroRoutineInfo = record
-    Proc: TPasProcedure;
-    MarkerLine: Integer;
-    MarkerCol: Integer;
-    HeaderLine: Integer;
-    EndLine: Integer;
-  end;
-  TCoroRoutineArray = array of TCoroRoutineInfo;
-
-  /// <summary>Parsed compilation unit ready for validation and emission.</summary>
+  /// <summary>Pure cross-Delphi/FPC frontend producing exact line/col AST and diagnostics.</summary>
   TCoroParsedUnit = class
   private
-    FEngine: TPasTreeContainer;
-    FResolver: TFileResolver;
-    FScanner: TPascalScanner;
-    FModule: TPasModule;
     FFileName: string;
+    FUnitName: string;
     FSourceLines: TStringList;
-    FMarkers: TCoroMarkerArray;
-    FRoutines: TCoroRoutineArray;
-    procedure OnComment(Sender: TObject; AComment: String);
-    procedure CollectRoutines(ADiags: TCoroDiagList);
-    procedure ValidateRoutine(const ARoutine: TCoroRoutineInfo; ADiags: TCoroDiagList);
-    procedure ValidateImpl(AEl: TPasImplElement; AInCleanup, AInTryExcept,
-      AInUnsupportedFlow: Boolean; const AFlowKind: string; ADiags: TCoroDiagList);
-    function GuessCol(ALine: Integer; const AToken: string): Integer;
-    function FindAwaitInExpr(AExpr: TPasExpr; out ACount: Integer;
-      out AFirst: TParamsExpr): Boolean;
+    FLexer: TCoroLexer;
+    FToks: TCoroTokenArray;
+    FTokCount: Integer;
+    FIdx: Integer;
+    FIntfLine: Integer;
+    FImplLine: Integer;
+    FEndDotLine: Integer;
+    FIntfUsesLine: Integer;
+    FIntfUsesEndLine: Integer;
+    FIntfUsesList: TStringList;
+    FRoutines: TCoroRoutineAstArray;
+    FDiags: TCoroDiagList;
+    function Cur: TCoroToken;
+    function Peek(AOffset: Integer = 0): TCoroToken;
+    function Advance: TCoroToken;
+    function IsKw(const AKw: string; AOffset: Integer = 0): Boolean;
+    function IsSym(const ASym: string; AOffset: Integer = 0): Boolean;
+    function MatchKw(const AKw: string): Boolean;
+    function MatchSym(const ASym: string): Boolean;
+    procedure ExpectKw(const AKw: string);
+    procedure ExpectSym(const ASym: string);
+    function HasMarkerBefore(ALine: Integer; out AMarkerLine, AMarkerCol: Integer): Boolean;
+    procedure ParseUses(AList: TStringList; out AStartLine, AEndLine: Integer);
+    function ParseTypeText: string;
+    procedure ParseParamList(var AParams: TCoroParamArray);
+    procedure ParseVarSection(var ALocals: TCoroVarDeclArray);
+    procedure SkipBalancedBlock;
+    procedure SkipRoutineHeaderOnly(out AEndLine: Integer);
+    procedure SkipRoutineBody;
+    function ParseExpr: TCoroExpr;
+    function ParseRelExpr: TCoroExpr;
+    function ParseAddExpr: TCoroExpr;
+    function ParseMulExpr: TCoroExpr;
+    function ParseUnaryExpr: TCoroExpr;
+    function ParsePostfixExpr: TCoroExpr;
+    function ParsePrimaryExpr: TCoroExpr;
+    function ParseStmt: TCoroStmt;
+    procedure ParseStmtList(var AStmts: TCoroStmtArray; const ATerm1, ATerm2, ATerm3: string);
+    function ParseCoroutineRoutine(AMarkerLine, AMarkerCol: Integer): TCoroRoutineAst;
+    procedure ParseUnit;
+    procedure ValidateExpr(AExpr: TCoroExpr; AInCleanup, AInTryExcept,
+      AInUnsupportedFlow: Boolean; const AFlowKind: string; AStandaloneOk: Boolean);
+    procedure ValidateStmt(AStmt: TCoroStmt; AInCleanup, AInTryExcept,
+      AInUnsupportedFlow: Boolean; const AFlowKind: string);
+    procedure ValidateRoutine(ARoutine: TCoroRoutineAst);
+    procedure AddRoutine(ARoutine: TCoroRoutineAst);
   public
-    /// <summary>Creates an empty parsed unit wrapper.</summary>
+    /// <summary>Creates an empty frontend unit wrapper.</summary>
     constructor Create;
-    /// <summary>Releases AST, scanner, resolver, and cached source lines.</summary>
+    /// <summary>Releases AST nodes, lexer, and cached source lines.</summary>
     destructor Destroy; override;
-    /// <summary>Parses AFileName with ADefines and validates all { @coroutine } routines.</summary>
-    /// <returns>True when parsing and validation produced zero errors.</returns>
+    /// <summary>Lexes, parses, and validates AFileName with ADefines.</summary>
+    /// <returns>True when zero errors were reported.</returns>
     function ParseAndValidate(const AFileName: string; ADefines: TStrings;
       ADiags: TCoroDiagList): Boolean;
-    /// <summary>Returns the 1-based column of AToken on 1-based source line ALine.</summary>
-    function FindTokenCol(ALine: Integer; const AToken: string): Integer;
     /// <summary>Returns the 1-based source line text or empty string if out of range.</summary>
     function SourceLineText(ALine: Integer): string;
     property FileName: string read FFileName;
-    property Module: TPasModule read FModule;
+    property SourceUnitName: string read FUnitName;
     property SourceLines: TStringList read FSourceLines;
-    property Routines: TCoroRoutineArray read FRoutines;
-    property Markers: TCoroMarkerArray read FMarkers;
+    property Routines: TCoroRoutineAstArray read FRoutines;
+    property IntfLine: Integer read FIntfLine;
+    property ImplLine: Integer read FImplLine;
+    property EndDotLine: Integer read FEndDotLine;
+    property IntfUsesLine: Integer read FIntfUsesLine;
+    property IntfUsesEndLine: Integer read FIntfUsesEndLine;
+    property IntfUsesList: TStringList read FIntfUsesList;
   end;
-
-/// <summary>Returns True when AExpr is a call to Await(...).</summary>
-function IsAwaitCall(AExpr: TPasExpr; out ACall: TParamsExpr): Boolean;
-
-/// <summary>Counts all Await(...) calls anywhere inside AExpr.</summary>
-function CountAwaitCalls(AExpr: TPasExpr): Integer;
-
-/// <summary>Returns True when AEl contains any Await(...) call in its subtree.</summary>
-function SubtreeHasAwait(AEl: TPasImplElement): Boolean;
 
 implementation
 
 type
-  TSimplePasEngine = class(TPasTreeContainer)
-  public
-    function CreateElement(AClass: TPTreeElement; const AName: String;
-      AParent: TPasElement; AVisibility: TPasMemberVisibility;
-      const ASourceFilename: String; ASourceLinenumber: Integer): TPasElement; override;
-    function FindElement(const AName: String): TPasElement; override;
-  end;
-
-function TSimplePasEngine.CreateElement(AClass: TPTreeElement; const AName: String;
-  AParent: TPasElement; AVisibility: TPasMemberVisibility;
-  const ASourceFilename: String; ASourceLinenumber: Integer): TPasElement;
-begin
-  Result := AClass.Create(AName, AParent);
-  Result.Visibility := AVisibility;
-  Result.SourceFilename := ASourceFilename;
-  Result.SourceLinenumber := ASourceLinenumber;
-end;
-
-function TSimplePasEngine.FindElement(const AName: String): TPasElement;
-begin
-  Result := nil;
-end;
-
-function IsAwaitCall(AExpr: TPasExpr; out ACall: TParamsExpr): Boolean;
-begin
-  Result := False;
-  ACall := nil;
-  if (AExpr is TParamsExpr) and (TParamsExpr(AExpr).Kind = pekFuncParams) then
-  begin
-    if (TParamsExpr(AExpr).Value is TPrimitiveExpr) and
-       SameText(TPrimitiveExpr(TParamsExpr(AExpr).Value).Value, 'Await') then
-    begin
-      ACall := TParamsExpr(AExpr);
-      Result := True;
-    end;
-  end;
-end;
-
-function CountAwaitCalls(AExpr: TPasExpr): Integer;
-var
-  LCall: TParamsExpr;
-  I: Integer;
-begin
-  Result := 0;
-  if AExpr = nil then
-    Exit;
-  if IsAwaitCall(AExpr, LCall) then
-    Inc(Result);
-  if AExpr is TUnaryExpr then
-    Inc(Result, CountAwaitCalls(TUnaryExpr(AExpr).Operand))
-  else if AExpr is TBinaryExpr then
-  begin
-    Inc(Result, CountAwaitCalls(TBinaryExpr(AExpr).left));
-    Inc(Result, CountAwaitCalls(TBinaryExpr(AExpr).right));
-  end
-  else if AExpr is TParamsExpr then
-  begin
-    Inc(Result, CountAwaitCalls(TParamsExpr(AExpr).Value));
-    for I := 0 to Length(TParamsExpr(AExpr).Params) - 1 do
-      Inc(Result, CountAwaitCalls(TParamsExpr(AExpr).Params[I]));
-  end;
-end;
-
-function SubtreeHasAwait(AEl: TPasImplElement): Boolean;
-var
-  LBlock: TPasImplBlock;
-  LIf: TPasImplIfElse;
-  LTry: TPasImplTry;
-  LWhile: TPasImplWhileDo;
-  LFor: TPasImplForLoop;
-  LRepeat: TPasImplRepeatUntil;
-  LWith: TPasImplWithDo;
-  LCase: TPasImplCaseOf;
-  LCaseStmt: TPasImplCaseStatement;
-  LExceptOn: TPasImplExceptOn;
-  I: Integer;
-begin
-  Result := False;
-  if AEl = nil then
-    Exit;
-  if AEl is TPasImplSimple then
-    Exit(CountAwaitCalls(TPasImplSimple(AEl).Expr) > 0);
-  if AEl is TPasImplAssign then
-    Exit((CountAwaitCalls(TPasImplAssign(AEl).left) > 0) or
-         (CountAwaitCalls(TPasImplAssign(AEl).right) > 0));
-  if AEl is TPasImplRaise then
-    Exit((CountAwaitCalls(TPasImplRaise(AEl).ExceptObject) > 0) or
-         (CountAwaitCalls(TPasImplRaise(AEl).ExceptAddr) > 0));
-  if AEl is TPasImplIfElse then
-  begin
-    LIf := TPasImplIfElse(AEl);
-    Exit((CountAwaitCalls(LIf.ConditionExpr) > 0) or
-         SubtreeHasAwait(LIf.IfBranch) or
-         SubtreeHasAwait(LIf.ElseBranch));
-  end;
-  if AEl is TPasImplWhileDo then
-  begin
-    LWhile := TPasImplWhileDo(AEl);
-    Exit((CountAwaitCalls(LWhile.ConditionExpr) > 0) or
-         SubtreeHasAwait(LWhile.Body));
-  end;
-  if AEl is TPasImplForLoop then
-  begin
-    LFor := TPasImplForLoop(AEl);
-    Exit((CountAwaitCalls(LFor.StartExpr) > 0) or
-         (CountAwaitCalls(LFor.EndExpr) > 0) or
-         SubtreeHasAwait(LFor.Body));
-  end;
-  if AEl is TPasImplRepeatUntil then
-  begin
-    LRepeat := TPasImplRepeatUntil(AEl);
-    if CountAwaitCalls(LRepeat.ConditionExpr) > 0 then
-      Exit(True);
-    for I := 0 to LRepeat.Elements.Count - 1 do
-      if (TObject(LRepeat.Elements[I]) is TPasImplElement) and
-         SubtreeHasAwait(TPasImplElement(LRepeat.Elements[I])) then
-        Exit(True);
-    Exit(False);
-  end;
-  if AEl is TPasImplWithDo then
-  begin
-    LWith := TPasImplWithDo(AEl);
-    for I := 0 to LWith.Expressions.Count - 1 do
-      if CountAwaitCalls(TPasExpr(LWith.Expressions[I])) > 0 then
-        Exit(True);
-    Exit(SubtreeHasAwait(LWith.Body));
-  end;
-  if AEl is TPasImplCaseOf then
-  begin
-    LCase := TPasImplCaseOf(AEl);
-    if CountAwaitCalls(LCase.CaseExpr) > 0 then
-      Exit(True);
-    for I := 0 to LCase.Elements.Count - 1 do
-    begin
-      if TObject(LCase.Elements[I]) is TPasImplCaseStatement then
-      begin
-        LCaseStmt := TPasImplCaseStatement(LCase.Elements[I]);
-        if SubtreeHasAwait(LCaseStmt.Body) then
-          Exit(True);
-      end
-      else if (TObject(LCase.Elements[I]) is TPasImplElement) and
-              SubtreeHasAwait(TPasImplElement(LCase.Elements[I])) then
-        Exit(True);
-    end;
-    Exit(False);
-  end;
-  if AEl is TPasImplExceptOn then
-  begin
-    LExceptOn := TPasImplExceptOn(AEl);
-    Exit(SubtreeHasAwait(LExceptOn.Body));
-  end;
-  if AEl is TPasImplTry then
-  begin
-    LTry := TPasImplTry(AEl);
-    for I := 0 to LTry.Elements.Count - 1 do
-      if (TObject(LTry.Elements[I]) is TPasImplElement) and
-         SubtreeHasAwait(TPasImplElement(LTry.Elements[I])) then
-        Exit(True);
-    Exit(SubtreeHasAwait(LTry.FinallyExcept) or SubtreeHasAwait(LTry.ElseBranch));
-  end;
-  if AEl is TPasImplBlock then
-  begin
-    LBlock := TPasImplBlock(AEl);
-    for I := 0 to LBlock.Elements.Count - 1 do
-      if (TObject(LBlock.Elements[I]) is TPasImplElement) and
-         SubtreeHasAwait(TPasImplElement(LBlock.Elements[I])) then
-        Exit(True);
-  end;
-end;
+  ECoroParseAbort = class(Exception);
 
 { TCoroParsedUnit }
 
 constructor TCoroParsedUnit.Create;
 begin
   inherited Create;
-  FEngine := TSimplePasEngine.Create;
-  FResolver := TFileResolver.Create;
-  FScanner := TPascalScanner.Create(FResolver);
   FSourceLines := TStringList.Create;
-  FScanner.OnComment := OnComment;
+  FLexer := TCoroLexer.Create;
+  FIntfUsesList := TStringList.Create;
+  FIntfUsesList.CaseSensitive := False;
 end;
 
 destructor TCoroParsedUnit.Destroy;
+var
+  I: Integer;
 begin
-  if FModule <> nil then
-    FModule.Release;
+  for I := 0 to Length(FRoutines) - 1 do
+    FRoutines[I].Free;
+  FRoutines := nil;
+  FIntfUsesList.Free;
+  FLexer.Free;
   FSourceLines.Free;
-  FScanner.Free;
-  FResolver.Free;
-  FEngine.Free;
   inherited Destroy;
 end;
 
-procedure TCoroParsedUnit.OnComment(Sender: TObject; AComment: String);
+function TCoroParsedUnit.Cur: TCoroToken;
+begin
+  Result := Peek(0);
+end;
+
+function TCoroParsedUnit.Peek(AOffset: Integer): TCoroToken;
+var
+  LPos: Integer;
+begin
+  LPos := FIdx + AOffset;
+  if (LPos >= 0) and (LPos < FTokCount) then
+    Result := FToks[LPos]
+  else if FTokCount > 0 then
+    Result := FToks[FTokCount - 1]
+  else
+    FillChar(Result, SizeOf(Result), 0);
+end;
+
+function TCoroParsedUnit.Advance: TCoroToken;
+begin
+  Result := Cur;
+  if FIdx < FTokCount - 1 then
+    Inc(FIdx);
+end;
+
+function TCoroParsedUnit.IsKw(const AKw: string; AOffset: Integer): Boolean;
+var
+  LT: TCoroToken;
+begin
+  LT := Peek(AOffset);
+  Result := (LT.Kind = tkIdent) and (LT.UpperText = UpperCase(AKw));
+end;
+
+function TCoroParsedUnit.IsSym(const ASym: string; AOffset: Integer): Boolean;
+var
+  LT: TCoroToken;
+begin
+  LT := Peek(AOffset);
+  Result := (LT.Kind = tkSymbol) and (LT.Text = ASym);
+end;
+
+function TCoroParsedUnit.MatchKw(const AKw: string): Boolean;
+begin
+  if IsKw(AKw) then
+  begin
+    Advance;
+    Result := True;
+  end
+  else
+    Result := False;
+end;
+
+function TCoroParsedUnit.MatchSym(const ASym: string): Boolean;
+begin
+  if IsSym(ASym) then
+  begin
+    Advance;
+    Result := True;
+  end
+  else
+    Result := False;
+end;
+
+procedure TCoroParsedUnit.ExpectKw(const AKw: string);
+var
+  LT: TCoroToken;
+begin
+  LT := Cur;
+  if not MatchKw(AKw) then
+  begin
+    FDiags.AddError(FFileName, LT.Line, LT.Col, 'CORO010',
+      Format('Expected keyword "%s", got "%s".', [AKw, LT.Text]));
+    raise ECoroParseAbort.Create('parse error');
+  end;
+end;
+
+procedure TCoroParsedUnit.ExpectSym(const ASym: string);
+var
+  LT: TCoroToken;
+begin
+  LT := Cur;
+  if not MatchSym(ASym) then
+  begin
+    FDiags.AddError(FFileName, LT.Line, LT.Col, 'CORO010',
+      Format('Expected "%s", got "%s".', [ASym, LT.Text]));
+    raise ECoroParseAbort.Create('parse error');
+  end;
+end;
+
+function TCoroParsedUnit.HasMarkerBefore(ALine: Integer; out AMarkerLine, AMarkerCol: Integer): Boolean;
+var
+  I: Integer;
+begin
+  Result := False;
+  AMarkerLine := 0;
+  AMarkerCol := 0;
+  for I := 0 to Length(FLexer.Markers) - 1 do
+  begin
+    if (FLexer.Markers[I].Line < ALine) and (ALine - FLexer.Markers[I].Line <= 3) then
+    begin
+      AMarkerLine := FLexer.Markers[I].Line;
+      AMarkerCol := FLexer.Markers[I].Col;
+      Result := True;
+    end;
+  end;
+end;
+
+procedure TCoroParsedUnit.AddRoutine(ARoutine: TCoroRoutineAst);
 var
   LN: Integer;
 begin
-  if Pos('@coroutine', LowerCase(AComment)) > 0 then
-  begin
-    LN := Length(FMarkers);
-    SetLength(FMarkers, LN + 1);
-    FMarkers[LN].FileName := FScanner.CurFilename;
-    FMarkers[LN].Line := FScanner.CurRow;
-    FMarkers[LN].Col := FScanner.CurColumn;
-  end;
+  LN := Length(FRoutines);
+  SetLength(FRoutines, LN + 1);
+  FRoutines[LN] := ARoutine;
 end;
 
 function TCoroParsedUnit.SourceLineText(ALine: Integer): string;
@@ -299,299 +244,915 @@ begin
     Result := '';
 end;
 
-function TCoroParsedUnit.FindTokenCol(ALine: Integer; const AToken: string): Integer;
+procedure TCoroParsedUnit.ParseUses(AList: TStringList; out AStartLine, AEndLine: Integer);
 var
-  LLineText, LUpperLine, LUpperTok: string;
-  LPos, I: Integer;
+  LName: string;
 begin
-  LLineText := SourceLineText(ALine);
-  if LLineText = '' then
-    Exit(1);
-  if AToken <> '' then
+  AStartLine := Cur.Line;
+  Advance; // 'uses'
+  while Cur.Kind <> tkEof do
   begin
-    LUpperLine := UpperCase(LLineText);
-    LUpperTok := UpperCase(AToken);
-    LPos := Pos(LUpperTok, LUpperLine);
-    if LPos > 0 then
-      Exit(LPos);
+    LName := Advance.Text;
+    while MatchSym('.') do
+      LName := LName + '.' + Advance.Text;
+    if AList <> nil then
+      AList.Add(LName);
+    if MatchKw('IN') then
+      Advance; // string literal path
+    if not MatchSym(',') then
+      Break;
   end;
-  for I := 1 to Length(LLineText) do
-    if not (LLineText[I] in [' ', #9]) then
-      Exit(I);
-  Result := 1;
+  AEndLine := Cur.Line;
+  ExpectSym(';');
 end;
 
-function TCoroParsedUnit.GuessCol(ALine: Integer; const AToken: string): Integer;
-begin
-  Result := FindTokenCol(ALine, AToken);
-end;
-
-function TCoroParsedUnit.FindAwaitInExpr(AExpr: TPasExpr; out ACount: Integer;
-  out AFirst: TParamsExpr): Boolean;
-begin
-  ACount := CountAwaitCalls(AExpr);
-  AFirst := nil;
-  Result := ACount > 0;
-  if Result then
-    IsAwaitCall(AExpr, AFirst);
-end;
-
-procedure TCoroParsedUnit.CollectRoutines(ADiags: TCoroDiagList);
+function TCoroParsedUnit.ParseTypeText: string;
 var
-  I, J, LN: Integer;
-  LEl: TPasElement;
-  LProc: TPasProcedure;
-  LBestMarker: Integer;
+  LParen, LBrack: Integer;
+  LT, LPrev: TCoroToken;
 begin
-  FRoutines := nil;
-  if (FModule = nil) or (FModule.ImplementationSection = nil) then
-    Exit;
-  for I := 0 to FModule.ImplementationSection.Functions.Count - 1 do
+  Result := '';
+  LParen := 0;
+  LBrack := 0;
+  LPrev.Kind := tkEof;
+  LPrev.Text := '';
+  while Cur.Kind <> tkEof do
   begin
-    LEl := TPasElement(FModule.ImplementationSection.Functions[I]);
-    if not (LEl is TPasProcedure) then
-      Continue;
-    LProc := TPasProcedure(LEl);
-    LBestMarker := -1;
-    for J := 0 to Length(FMarkers) - 1 do
+    if (LParen = 0) and (LBrack = 0) and
+       (IsSym(';') or IsSym(')') or IsSym('=')) then
+      Break;
+    LT := Advance;
+    if LT.Text = '(' then Inc(LParen)
+    else if (LT.Text = ')') and (LParen > 0) then Dec(LParen)
+    else if LT.Text = '[' then Inc(LBrack)
+    else if (LT.Text = ']') and (LBrack > 0) then Dec(LBrack);
+    if (Result <> '') and
+       (LPrev.Kind = tkIdent) and
+       ((LT.Kind = tkIdent) or (LT.Kind = tkNumber)) then
+      Result := Result + ' '
+    else if (Result <> '') and (LPrev.Text = 'of') then
+      Result := Result + ' ';
+    Result := Result + LT.Text;
+    LPrev := LT;
+  end;
+end;
+
+procedure TCoroParsedUnit.ParseParamList(var AParams: TCoroParamArray);
+var
+  LMod, LType: string;
+  LNames: TStringList;
+  I, LN: Integer;
+  LLines, LCols: array of Integer;
+begin
+  if not MatchSym('(') then
+    Exit;
+  LNames := TStringList.Create;
+  try
+    while (Cur.Kind <> tkEof) and (not IsSym(')')) do
     begin
-      if (FMarkers[J].Line < LProc.SourceLinenumber) and
-         (LProc.SourceLinenumber - FMarkers[J].Line <= 3) then
+      LMod := '';
+      if IsKw('CONST') or IsKw('VAR') or IsKw('OUT') or IsKw('CONSTREF') then
+        LMod := LowerCase(Advance.Text);
+      LNames.Clear;
+      LLines := nil;
+      LCols := nil;
+      repeat
+        if Cur.Kind <> tkIdent then
+        begin
+          FDiags.AddError(FFileName, Cur.Line, Cur.Col, 'CORO010',
+            Format('Expected parameter name, got "%s".', [Cur.Text]));
+          raise ECoroParseAbort.Create('parse error');
+        end;
+        LN := Length(LLines);
+        SetLength(LLines, LN + 1);
+        SetLength(LCols, LN + 1);
+        LLines[LN] := Cur.Line;
+        LCols[LN] := Cur.Col;
+        LNames.Add(Advance.Text);
+      until not MatchSym(',');
+      LType := '';
+      if MatchSym(':') then
+        LType := ParseTypeText;
+      for I := 0 to LNames.Count - 1 do
       begin
-        LBestMarker := J;
+        LN := Length(AParams);
+        SetLength(AParams, LN + 1);
+        AParams[LN].Modifier := LMod;
+        AParams[LN].Name := LNames[I];
+        AParams[LN].TypeText := LType;
+        AParams[LN].Line := LLines[I];
+        AParams[LN].Col := LCols[I];
+      end;
+      if not MatchSym(';') then
+        Break;
+    end;
+    ExpectSym(')');
+  finally
+    LNames.Free;
+  end;
+end;
+
+procedure TCoroParsedUnit.ParseVarSection(var ALocals: TCoroVarDeclArray);
+var
+  LNames: TStringList;
+  LType: string;
+  LLines, LCols: array of Integer;
+  I, LN: Integer;
+begin
+  ExpectKw('VAR');
+  LNames := TStringList.Create;
+  try
+    while (Cur.Kind = tkIdent) and
+          (not IsKw('BEGIN')) and
+          (not IsKw('CONST')) and
+          (not IsKw('TYPE')) and
+          (not IsKw('VAR')) and
+          (not IsKw('PROCEDURE')) and
+          (not IsKw('FUNCTION')) do
+    begin
+      LNames.Clear;
+      LLines := nil;
+      LCols := nil;
+      repeat
+        LN := Length(LLines);
+        SetLength(LLines, LN + 1);
+        SetLength(LCols, LN + 1);
+        LLines[LN] := Cur.Line;
+        LCols[LN] := Cur.Col;
+        LNames.Add(Advance.Text);
+      until not MatchSym(',');
+      ExpectSym(':');
+      LType := ParseTypeText;
+      ExpectSym(';');
+      for I := 0 to LNames.Count - 1 do
+      begin
+        LN := Length(ALocals);
+        SetLength(ALocals, LN + 1);
+        ALocals[LN].Name := LNames[I];
+        ALocals[LN].TypeText := LType;
+        ALocals[LN].Line := LLines[I];
+        ALocals[LN].Col := LCols[I];
       end;
     end;
-    if LBestMarker >= 0 then
-    begin
-      LN := Length(FRoutines);
-      SetLength(FRoutines, LN + 1);
-      FRoutines[LN].Proc := LProc;
-      FRoutines[LN].MarkerLine := FMarkers[LBestMarker].Line;
-      FRoutines[LN].MarkerCol := FMarkers[LBestMarker].Col;
-      FRoutines[LN].HeaderLine := LProc.SourceLinenumber;
-      FRoutines[LN].EndLine := LProc.SourceEndLinenumber;
-    end;
+  finally
+    LNames.Free;
   end;
-  if Length(FRoutines) = 0 then
-    ADiags.AddError(FFileName, 1, 1, 'CORO000',
-      'No implementation procedure marked with { @coroutine } was found.');
 end;
 
-procedure TCoroParsedUnit.ValidateImpl(AEl: TPasImplElement; AInCleanup, AInTryExcept,
-  AInUnsupportedFlow: Boolean; const AFlowKind: string; ADiags: TCoroDiagList);
+procedure TCoroParsedUnit.SkipBalancedBlock;
 var
-  LBlock: TPasImplBlock;
-  LIf: TPasImplIfElse;
-  LWhile: TPasImplWhileDo;
-  LFor: TPasImplForLoop;
-  LRepeat: TPasImplRepeatUntil;
-  LWith: TPasImplWithDo;
-  LCase: TPasImplCaseOf;
-  LCaseStmt: TPasImplCaseStatement;
-  LTry: TPasImplTry;
-  LSimple: TPasImplSimple;
-  LAssign: TPasImplAssign;
-  LRaise: TPasImplRaise;
-  LAwaitCall: TParamsExpr;
-  LAwaitCount, I: Integer;
+  LDepth: Integer;
 begin
-  if AEl = nil then
-    Exit;
-
-  if AEl is TPasImplWithDo then
+  LDepth := 1;
+  Advance; // opening block keyword
+  while (Cur.Kind <> tkEof) and (LDepth > 0) do
   begin
-    LWith := TPasImplWithDo(AEl);
-    ADiags.AddError(FFileName, LWith.SourceLinenumber, GuessCol(LWith.SourceLinenumber, 'with'),
-      'CORO002', 'The with statement is not supported inside a coroutine.');
-    Exit;
+    if IsKw('BEGIN') or IsKw('CASE') or IsKw('TRY') or
+       IsKw('RECORD') or IsKw('OBJECT') or IsKw('CLASS') or
+       IsKw('INTERFACE') or IsKw('ASM') then
+      Inc(LDepth)
+    else if IsKw('END') then
+      Dec(LDepth);
+    Advance;
   end;
+end;
 
-  if AEl is TPasImplForLoop then
+procedure TCoroParsedUnit.SkipRoutineHeaderOnly(out AEndLine: Integer);
+var
+  LParen: Integer;
+begin
+  LParen := 0;
+  while Cur.Kind <> tkEof do
   begin
-    LFor := TPasImplForLoop(AEl);
-    if LFor.LoopType = ltIn then
+    if IsSym('(') then Inc(LParen)
+    else if IsSym(')') and (LParen > 0) then Dec(LParen)
+    else if (LParen = 0) and IsSym(';') then
     begin
-      ADiags.AddError(FFileName, LFor.SourceLinenumber, GuessCol(LFor.SourceLinenumber, 'for'),
-        'CORO003', 'for..in loops are not supported inside a coroutine.');
+      AEndLine := Cur.Line;
+      Advance;
+      Break;
+    end;
+    Advance;
+  end;
+end;
+
+procedure TCoroParsedUnit.SkipRoutineBody;
+var
+  LDepth: Integer;
+begin
+  while (Cur.Kind <> tkEof) and (not IsKw('BEGIN')) and (not IsKw('ASM')) do
+  begin
+    if IsKw('FORWARD') or IsKw('EXTERNAL') then
+    begin
+      Advance;
+      MatchSym(';');
       Exit;
     end;
-    if CountAwaitCalls(LFor.StartExpr) + CountAwaitCalls(LFor.EndExpr) > 0 then
-      ADiags.AddError(FFileName, LFor.SourceLinenumber, GuessCol(LFor.SourceLinenumber, 'Await'),
-        'CORO005', 'Await is not allowed inside a for-loop header expression.');
-    ValidateImpl(LFor.Body, AInCleanup, AInTryExcept, True, 'for', ADiags);
+    if IsKw('RECORD') or IsKw('OBJECT') or IsKw('CLASS') or IsKw('CASE') then
+      SkipBalancedBlock
+    else
+      Advance;
+  end;
+  if Cur.Kind = tkEof then
+    Exit;
+  LDepth := 1;
+  Advance; // 'begin' / 'asm'
+  while (Cur.Kind <> tkEof) and (LDepth > 0) do
+  begin
+    if IsKw('BEGIN') or IsKw('CASE') or IsKw('TRY') or IsKw('ASM') then
+      Inc(LDepth)
+    else if IsKw('END') then
+      Dec(LDepth);
+    Advance;
+  end;
+  MatchSym(';');
+end;
+
+function TCoroParsedUnit.ParsePrimaryExpr: TCoroExpr;
+var
+  LT: TCoroToken;
+  LArg: TCoroExpr;
+  LN: Integer;
+begin
+  LT := Cur;
+  if MatchSym('(') then
+  begin
+    Result := ParseExpr;
+    ExpectSym(')');
     Exit;
   end;
-
-  if AEl is TPasImplRepeatUntil then
+  if MatchSym('[') then
   begin
-    LRepeat := TPasImplRepeatUntil(AEl);
-    if CountAwaitCalls(LRepeat.ConditionExpr) > 0 then
-      ADiags.AddError(FFileName, LRepeat.SourceLinenumber, GuessCol(LRepeat.SourceLinenumber, 'Await'),
-        'CORO005', 'Await is not allowed inside a repeat..until condition.');
-    for I := 0 to LRepeat.Elements.Count - 1 do
-      if TObject(LRepeat.Elements[I]) is TPasImplElement then
-        ValidateImpl(TPasImplElement(LRepeat.Elements[I]), AInCleanup, AInTryExcept,
-          True, 'repeat', ADiags);
-    Exit;
-  end;
-
-  if AEl is TPasImplCaseOf then
-  begin
-    LCase := TPasImplCaseOf(AEl);
-    if CountAwaitCalls(LCase.CaseExpr) > 0 then
-      ADiags.AddError(FFileName, LCase.SourceLinenumber, GuessCol(LCase.SourceLinenumber, 'Await'),
-        'CORO005', 'Await is not allowed inside a case selector expression.');
-    for I := 0 to LCase.Elements.Count - 1 do
+    Result := TCoroExpr.Create(ekSet, LT.Line, LT.Col);
+    while (Cur.Kind <> tkEof) and (not IsSym(']')) do
     begin
-      if TObject(LCase.Elements[I]) is TPasImplCaseStatement then
+      LArg := ParseExpr;
+      LN := Length(Result.Args);
+      SetLength(Result.Args, LN + 1);
+      Result.Args[LN] := LArg;
+      if not MatchSym(',') then
+        Break;
+    end;
+    ExpectSym(']');
+    Exit;
+  end;
+  if MatchKw('NIL') then
+  begin
+    Result := TCoroExpr.Create(ekNil, LT.Line, LT.Col);
+    Result.Text := LT.Text;
+    Exit;
+  end;
+  if IsKw('TRUE') or IsKw('FALSE') then
+  begin
+    Advance;
+    Result := TCoroExpr.Create(ekBool, LT.Line, LT.Col);
+    Result.Text := LT.Text;
+    Exit;
+  end;
+  if LT.Kind = tkNumber then
+  begin
+    Advance;
+    Result := TCoroExpr.Create(ekNumber, LT.Line, LT.Col);
+    Result.Text := LT.Text;
+    Exit;
+  end;
+  if LT.Kind = tkString then
+  begin
+    Advance;
+    Result := TCoroExpr.Create(ekString, LT.Line, LT.Col);
+    Result.Text := LT.Text;
+    Exit;
+  end;
+  if LT.Kind = tkIdent then
+  begin
+    Advance;
+    Result := TCoroExpr.Create(ekIdent, LT.Line, LT.Col);
+    Result.Text := LT.Text;
+    Exit;
+  end;
+  FDiags.AddError(FFileName, LT.Line, LT.Col, 'CORO010',
+    Format('Unexpected token "%s" in expression.', [LT.Text]));
+  raise ECoroParseAbort.Create('parse error');
+end;
+
+function TCoroParsedUnit.ParsePostfixExpr: TCoroExpr;
+var
+  LT: TCoroToken;
+  LNode, LArg: TCoroExpr;
+  LN: Integer;
+begin
+  Result := ParsePrimaryExpr;
+  while True do
+  begin
+    if IsSym('.') then
+    begin
+      LT := Advance;
+      if Cur.Kind <> tkIdent then
       begin
-        LCaseStmt := TPasImplCaseStatement(LCase.Elements[I]);
-        ValidateImpl(LCaseStmt.Body, AInCleanup, AInTryExcept, True, 'case', ADiags);
-      end
-      else if TObject(LCase.Elements[I]) is TPasImplElement then
-        ValidateImpl(TPasImplElement(LCase.Elements[I]), AInCleanup, AInTryExcept,
-          True, 'case', ADiags);
-    end;
-    Exit;
-  end;
-
-  if AEl is TPasImplSimple then
-  begin
-    LSimple := TPasImplSimple(AEl);
-    if FindAwaitInExpr(LSimple.Expr, LAwaitCount, LAwaitCall) then
+        FDiags.AddError(FFileName, Cur.Line, Cur.Col, 'CORO010',
+          Format('Expected identifier after ".", got "%s".', [Cur.Text]));
+        raise ECoroParseAbort.Create('parse error');
+      end;
+      LNode := TCoroExpr.Create(ekMember, LT.Line, LT.Col);
+      LNode.Left := Result;
+      LNode.Text := Advance.Text;
+      Result := LNode;
+    end
+    else if IsSym('^') then
     begin
-      if AInCleanup then
-        ADiags.AddError(FFileName, LSimple.SourceLinenumber, GuessCol(LSimple.SourceLinenumber, 'Await'),
-          'CORO004', 'Await is not allowed inside a finally or except cleanup block.')
-      else if AInTryExcept then
-        ADiags.AddError(FFileName, LSimple.SourceLinenumber, GuessCol(LSimple.SourceLinenumber, 'Await'),
-          'CORO006', 'try..except blocks cannot span an Await suspension point.')
-      else if AInUnsupportedFlow then
-        ADiags.AddError(FFileName, LSimple.SourceLinenumber, GuessCol(LSimple.SourceLinenumber, 'Await'),
-          'CORO008', Format('Await inside a %s statement is not supported in this release.', [AFlowKind]))
-      else if (LAwaitCall = nil) or (LAwaitCount > 1) then
-        ADiags.AddError(FFileName, LSimple.SourceLinenumber, GuessCol(LSimple.SourceLinenumber, 'Await'),
-          'CORO005', 'Only standalone single Await(future) statements are supported.')
-      else if Length(LAwaitCall.Params) <> 1 then
-        ADiags.AddError(FFileName, LSimple.SourceLinenumber, GuessCol(LSimple.SourceLinenumber, 'Await'),
-          'CORO007', Format('Await expects exactly 1 argument, got %d.', [Length(LAwaitCall.Params)]));
-    end;
-    Exit;
-  end;
-
-  if AEl is TPasImplAssign then
-  begin
-    LAssign := TPasImplAssign(AEl);
-    if (CountAwaitCalls(LAssign.left) > 0) or (CountAwaitCalls(LAssign.right) > 0) then
-      ADiags.AddError(FFileName, LAssign.SourceLinenumber, GuessCol(LAssign.SourceLinenumber, 'Await'),
-        'CORO005', 'Await inside assignment expressions is not supported; use standalone Await(future).');
-    Exit;
-  end;
-
-  if AEl is TPasImplRaise then
-  begin
-    LRaise := TPasImplRaise(AEl);
-    if (CountAwaitCalls(LRaise.ExceptObject) > 0) or (CountAwaitCalls(LRaise.ExceptAddr) > 0) then
-      ADiags.AddError(FFileName, LRaise.SourceLinenumber, GuessCol(LRaise.SourceLinenumber, 'Await'),
-        'CORO005', 'Await is not allowed inside a raise statement.');
-    Exit;
-  end;
-
-  if AEl is TPasImplIfElse then
-  begin
-    LIf := TPasImplIfElse(AEl);
-    if CountAwaitCalls(LIf.ConditionExpr) > 0 then
-      ADiags.AddError(FFileName, LIf.SourceLinenumber, GuessCol(LIf.SourceLinenumber, 'Await'),
-        'CORO005', 'Await is not allowed inside an if condition expression.');
-    ValidateImpl(LIf.IfBranch, AInCleanup, AInTryExcept, AInUnsupportedFlow, AFlowKind, ADiags);
-    ValidateImpl(LIf.ElseBranch, AInCleanup, AInTryExcept, AInUnsupportedFlow, AFlowKind, ADiags);
-    Exit;
-  end;
-
-  if AEl is TPasImplWhileDo then
-  begin
-    LWhile := TPasImplWhileDo(AEl);
-    if CountAwaitCalls(LWhile.ConditionExpr) > 0 then
-      ADiags.AddError(FFileName, LWhile.SourceLinenumber, GuessCol(LWhile.SourceLinenumber, 'Await'),
-        'CORO005', 'Await is not allowed inside a while condition expression.');
-    ValidateImpl(LWhile.Body, AInCleanup, AInTryExcept, AInUnsupportedFlow, AFlowKind, ADiags);
-    Exit;
-  end;
-
-  if AEl is TPasImplTry then
-  begin
-    LTry := TPasImplTry(AEl);
-    if LTry.FinallyExcept is TPasImplTryExcept then
+      LT := Advance;
+      LNode := TCoroExpr.Create(ekDeref, LT.Line, LT.Col);
+      LNode.Left := Result;
+      Result := LNode;
+    end
+    else if IsSym('(') then
     begin
-      for I := 0 to LTry.Elements.Count - 1 do
-        if TObject(LTry.Elements[I]) is TPasImplElement then
-          ValidateImpl(TPasImplElement(LTry.Elements[I]), AInCleanup, True,
-            AInUnsupportedFlow, AFlowKind, ADiags);
-      ValidateImpl(LTry.FinallyExcept, True, AInTryExcept, AInUnsupportedFlow, AFlowKind, ADiags);
-      ValidateImpl(LTry.ElseBranch, True, AInTryExcept, AInUnsupportedFlow, AFlowKind, ADiags);
+      LT := Advance;
+      LNode := TCoroExpr.Create(ekCall, Result.Line, Result.Col);
+      LNode.Left := Result;
+      if not IsSym(')') then
+      begin
+        repeat
+          LArg := ParseExpr;
+          LN := Length(LNode.Args);
+          SetLength(LNode.Args, LN + 1);
+          LNode.Args[LN] := LArg;
+        until not MatchSym(',');
+      end;
+      ExpectSym(')');
+      Result := LNode;
+    end
+    else if IsSym('[') then
+    begin
+      LT := Advance;
+      LNode := TCoroExpr.Create(ekIndex, LT.Line, LT.Col);
+      LNode.Left := Result;
+      repeat
+        LArg := ParseExpr;
+        LN := Length(LNode.Args);
+        SetLength(LNode.Args, LN + 1);
+        LNode.Args[LN] := LArg;
+      until not MatchSym(',');
+      ExpectSym(']');
+      Result := LNode;
+    end
+    else
+      Break;
+  end;
+end;
+
+function TCoroParsedUnit.ParseUnaryExpr: TCoroExpr;
+var
+  LT: TCoroToken;
+begin
+  if IsSym('+') or IsSym('-') or IsSym('@') or IsSym('@@') or IsKw('NOT') then
+  begin
+    LT := Advance;
+    Result := TCoroExpr.Create(ekUnary, LT.Line, LT.Col);
+    Result.Op := LT.Text;
+    Result.Right := ParseUnaryExpr;
+    Exit;
+  end;
+  Result := ParsePostfixExpr;
+end;
+
+function TCoroParsedUnit.ParseMulExpr: TCoroExpr;
+var
+  LT: TCoroToken;
+  LBin: TCoroExpr;
+begin
+  Result := ParseUnaryExpr;
+  while IsSym('*') or IsSym('/') or IsKw('DIV') or IsKw('MOD') or
+        IsKw('AND') or IsKw('SHL') or IsKw('SHR') do
+  begin
+    LT := Advance;
+    LBin := TCoroExpr.Create(ekBinary, LT.Line, LT.Col);
+    LBin.Op := LT.Text;
+    LBin.Left := Result;
+    LBin.Right := ParseUnaryExpr;
+    Result := LBin;
+  end;
+end;
+
+function TCoroParsedUnit.ParseAddExpr: TCoroExpr;
+var
+  LT: TCoroToken;
+  LBin: TCoroExpr;
+begin
+  Result := ParseMulExpr;
+  while IsSym('+') or IsSym('-') or IsKw('OR') or IsKw('XOR') do
+  begin
+    LT := Advance;
+    LBin := TCoroExpr.Create(ekBinary, LT.Line, LT.Col);
+    LBin.Op := LT.Text;
+    LBin.Left := Result;
+    LBin.Right := ParseMulExpr;
+    Result := LBin;
+  end;
+end;
+
+function TCoroParsedUnit.ParseRelExpr: TCoroExpr;
+var
+  LT: TCoroToken;
+  LBin: TCoroExpr;
+begin
+  Result := ParseAddExpr;
+  while IsSym('=') or IsSym('<>') or IsSym('<') or IsSym('>') or
+        IsSym('<=') or IsSym('>=') or IsKw('IN') or IsKw('IS') or IsKw('AS') do
+  begin
+    LT := Advance;
+    LBin := TCoroExpr.Create(ekBinary, LT.Line, LT.Col);
+    LBin.Op := LT.Text;
+    LBin.Left := Result;
+    LBin.Right := ParseAddExpr;
+    Result := LBin;
+  end;
+end;
+
+function TCoroParsedUnit.ParseExpr: TCoroExpr;
+begin
+  Result := ParseRelExpr;
+end;
+
+procedure TCoroParsedUnit.ParseStmtList(var AStmts: TCoroStmtArray;
+  const ATerm1, ATerm2, ATerm3: string);
+var
+  LStmt: TCoroStmt;
+  LN: Integer;
+begin
+  while (Cur.Kind <> tkEof) and
+        (not IsKw(ATerm1)) and
+        ((ATerm2 = '') or (not IsKw(ATerm2))) and
+        ((ATerm3 = '') or (not IsKw(ATerm3))) do
+  begin
+    if MatchSym(';') then
+      Continue;
+    LStmt := ParseStmt;
+    LN := Length(AStmts);
+    SetLength(AStmts, LN + 1);
+    AStmts[LN] := LStmt;
+    MatchSym(';');
+  end;
+end;
+
+function TCoroParsedUnit.ParseStmt: TCoroStmt;
+var
+  LT: TCoroToken;
+  LExpr: TCoroExpr;
+  LN: Integer;
+  LArm: TCoroCaseArm;
+begin
+  LT := Cur;
+  if IsSym(';') or IsKw('END') or IsKw('ELSE') or IsKw('UNTIL') or
+     IsKw('FINALLY') or IsKw('EXCEPT') then
+    Exit(TCoroStmt.Create(skEmpty, LT.Line, LT.Col));
+
+  if MatchKw('BEGIN') then
+  begin
+    Result := TCoroStmt.Create(skBlock, LT.Line, LT.Col);
+    ParseStmtList(Result.Stmts, 'END', '', '');
+    ExpectKw('END');
+    Exit;
+  end;
+
+  if MatchKw('IF') then
+  begin
+    Result := TCoroStmt.Create(skIf, LT.Line, LT.Col);
+    Result.Expr := ParseExpr;
+    ExpectKw('THEN');
+    Result.Body := ParseStmt;
+    if MatchKw('ELSE') then
+      Result.ElseBody := ParseStmt;
+    Exit;
+  end;
+
+  if MatchKw('WHILE') then
+  begin
+    Result := TCoroStmt.Create(skWhile, LT.Line, LT.Col);
+    Result.Expr := ParseExpr;
+    ExpectKw('DO');
+    Result.Body := ParseStmt;
+    Exit;
+  end;
+
+  if MatchKw('FOR') then
+  begin
+    Result := TCoroStmt.Create(skFor, LT.Line, LT.Col);
+    Result.ForVar := Advance.Text;
+    if MatchKw('IN') then
+    begin
+      Result.Kind := skForIn;
+      Result.Expr := ParseExpr;
+      ExpectKw('DO');
+      Result.Body := ParseStmt;
     end
     else
     begin
-      for I := 0 to LTry.Elements.Count - 1 do
-        if TObject(LTry.Elements[I]) is TPasImplElement then
-          ValidateImpl(TPasImplElement(LTry.Elements[I]), AInCleanup, AInTryExcept,
-            AInUnsupportedFlow, AFlowKind, ADiags);
-      ValidateImpl(LTry.FinallyExcept, True, AInTryExcept, AInUnsupportedFlow, AFlowKind, ADiags);
+      ExpectSym(':=');
+      Result.ForStart := ParseExpr;
+      if MatchKw('DOWNTO') then
+        Result.ForDown := True
+      else
+        ExpectKw('TO');
+      Result.ForEnd := ParseExpr;
+      ExpectKw('DO');
+      Result.Body := ParseStmt;
     end;
     Exit;
   end;
 
-  if AEl is TPasImplBlock then
+  if MatchKw('REPEAT') then
   begin
-    LBlock := TPasImplBlock(AEl);
-    for I := 0 to LBlock.Elements.Count - 1 do
-      if TObject(LBlock.Elements[I]) is TPasImplElement then
-        ValidateImpl(TPasImplElement(LBlock.Elements[I]), AInCleanup, AInTryExcept,
-          AInUnsupportedFlow, AFlowKind, ADiags);
+    Result := TCoroStmt.Create(skRepeat, LT.Line, LT.Col);
+    ParseStmtList(Result.Stmts, 'UNTIL', '', '');
+    ExpectKw('UNTIL');
+    Result.Expr := ParseExpr;
+    Exit;
+  end;
+
+  if MatchKw('WITH') then
+  begin
+    Result := TCoroStmt.Create(skWith, LT.Line, LT.Col);
+    repeat
+      LExpr := ParseExpr;
+      LN := Length(Result.WithExprs);
+      SetLength(Result.WithExprs, LN + 1);
+      Result.WithExprs[LN] := LExpr;
+    until not MatchSym(',');
+    ExpectKw('DO');
+    Result.Body := ParseStmt;
+    Exit;
+  end;
+
+  if MatchKw('CASE') then
+  begin
+    Result := TCoroStmt.Create(skCase, LT.Line, LT.Col);
+    Result.Expr := ParseExpr;
+    ExpectKw('OF');
+    while (Cur.Kind <> tkEof) and (not IsKw('ELSE')) and (not IsKw('END')) do
+    begin
+      LArm.Labels := nil;
+      LArm.Body := nil;
+      repeat
+        LExpr := ParseExpr;
+        LN := Length(LArm.Labels);
+        SetLength(LArm.Labels, LN + 1);
+        LArm.Labels[LN] := LExpr;
+      until not MatchSym(',');
+      ExpectSym(':');
+      LArm.Body := ParseStmt;
+      MatchSym(';');
+      LN := Length(Result.CaseArms);
+      SetLength(Result.CaseArms, LN + 1);
+      Result.CaseArms[LN] := LArm;
+    end;
+    if MatchKw('ELSE') then
+    begin
+      Result.ElseBody := TCoroStmt.Create(skBlock, Cur.Line, Cur.Col);
+      ParseStmtList(Result.ElseBody.Stmts, 'END', '', '');
+    end;
+    ExpectKw('END');
+    Exit;
+  end;
+
+  if MatchKw('TRY') then
+  begin
+    Result := TCoroStmt.Create(skTryFinally, LT.Line, LT.Col);
+    ParseStmtList(Result.Stmts, 'FINALLY', 'EXCEPT', '');
+    if MatchKw('FINALLY') then
+    begin
+      Result.Kind := skTryFinally;
+      ParseStmtList(Result.CleanupStmts, 'END', '', '');
+    end
+    else
+    begin
+      ExpectKw('EXCEPT');
+      Result.Kind := skTryExcept;
+      ParseStmtList(Result.CleanupStmts, 'END', '', '');
+    end;
+    ExpectKw('END');
+    Exit;
+  end;
+
+  if MatchKw('RAISE') then
+  begin
+    Result := TCoroStmt.Create(skRaise, LT.Line, LT.Col);
+    if not (IsSym(';') or IsKw('END') or IsKw('ELSE') or IsKw('FINALLY') or IsKw('EXCEPT')) then
+      Result.Expr := ParseExpr;
+    Exit;
+  end;
+
+  LExpr := ParseExpr;
+  if IsSym(':=') or IsSym('+=') or IsSym('-=') or IsSym('*=') or IsSym('/=') then
+  begin
+    Result := TCoroStmt.Create(skAssign, LT.Line, LT.Col);
+    Result.Target := LExpr;
+    Result.AssignOp := Advance.Text;
+    Result.Expr := ParseExpr;
+  end
+  else
+  begin
+    Result := TCoroStmt.Create(skSimple, LExpr.Line, LExpr.Col);
+    Result.Expr := LExpr;
   end;
 end;
 
-procedure TCoroParsedUnit.ValidateRoutine(const ARoutine: TCoroRoutineInfo;
-  ADiags: TCoroDiagList);
+function TCoroParsedUnit.ParseCoroutineRoutine(AMarkerLine, AMarkerCol: Integer): TCoroRoutineAst;
 var
-  LProc: TPasProcedure;
-  I: Integer;
-  LNested: TPasElement;
+  LStartTok, LNameTok: TCoroToken;
+  LN: Integer;
+  LIsFunc: Boolean;
 begin
-  LProc := ARoutine.Proc;
-  if LProc.Body = nil then
+  LStartTok := Cur;
+  LIsFunc := MatchKw('FUNCTION');
+  if not LIsFunc then
+    ExpectKw('PROCEDURE');
+  LNameTok := Advance;
+
+  Result := TCoroRoutineAst.Create;
+  Result.Name := LNameTok.Text;
+  Result.IsFunction := LIsFunc;
+  Result.MarkerLine := AMarkerLine;
+  Result.MarkerCol := AMarkerCol;
+  Result.HeaderLine := LStartTok.Line;
+  Result.HeaderCol := LStartTok.Col;
+  Result.ImplStartLine := AMarkerLine;
+  if LStartTok.Line < Result.ImplStartLine then
+    Result.ImplStartLine := LStartTok.Line;
+
+  ParseParamList(Result.Params);
+  if LIsFunc and MatchSym(':') then
+    Result.ReturnType := ParseTypeText;
+  ExpectSym(';');
+
+  while (Cur.Kind <> tkEof) and (not IsKw('BEGIN')) do
   begin
-    ADiags.AddError(FFileName, LProc.SourceLinenumber, GuessCol(LProc.SourceLinenumber, LProc.Name),
-      'CORO000', 'Coroutine procedure has no body.');
+    if IsKw('VAR') then
+      ParseVarSection(Result.Locals)
+    else if IsKw('PROCEDURE') or IsKw('FUNCTION') then
+    begin
+      Advance;
+      LN := Length(Result.NestedProcs);
+      SetLength(Result.NestedProcs, LN + 1);
+      Result.NestedProcs[LN].Line := Cur.Line;
+      Result.NestedProcs[LN].Col := Cur.Col;
+      Result.NestedProcs[LN].Name := Advance.Text;
+      SkipRoutineBody;
+    end
+    else
+      Advance;
+  end;
+  Result.Body := ParseStmt;
+  Result.ImplEndLine := Cur.Line;
+  MatchSym(';');
+  if Result.ImplEndLine < Result.HeaderLine then
+    Result.ImplEndLine := Result.HeaderLine;
+end;
+
+procedure TCoroParsedUnit.ParseUnit;
+var
+  LIntfMarkerLine, LIntfMarkerCol, LEndLine, LUsesStart, LUsesEnd: Integer;
+  LName: string;
+  LIsFunc: Boolean;
+  LProc: TCoroRoutineAst;
+  LIntfRoutines: array of record
+    Name: string;
+    MarkerLine: Integer;
+    HeaderLine: Integer;
+    EndLine: Integer;
+  end;
+  I, LN: Integer;
+begin
+  LIntfRoutines := nil;
+  if MatchKw('UNIT') then
+  begin
+    FUnitName := Advance.Text;
+    while MatchSym('.') do
+      FUnitName := FUnitName + '.' + Advance.Text;
+    ExpectSym(';');
+  end;
+
+  if MatchKw('INTERFACE') then
+  begin
+    FIntfLine := Peek(-1).Line;
+    while (Cur.Kind <> tkEof) and (not IsKw('IMPLEMENTATION')) do
+    begin
+      if IsKw('USES') then
+        ParseUses(FIntfUsesList, FIntfUsesLine, FIntfUsesEndLine)
+      else if IsKw('RECORD') or IsKw('OBJECT') or IsKw('CLASS') or IsKw('INTERFACE') then
+        SkipBalancedBlock
+      else if IsKw('PROCEDURE') or IsKw('FUNCTION') then
+      begin
+        LIsFunc := IsKw('FUNCTION');
+        if LIsFunc then ;
+        if HasMarkerBefore(Cur.Line, LIntfMarkerLine, LIntfMarkerCol) then
+        begin
+          LN := Length(LIntfRoutines);
+          SetLength(LIntfRoutines, LN + 1);
+          LIntfRoutines[LN].MarkerLine := LIntfMarkerLine;
+          LIntfRoutines[LN].HeaderLine := Cur.Line;
+          Advance;
+          LIntfRoutines[LN].Name := Cur.Text;
+          SkipRoutineHeaderOnly(LEndLine);
+          LIntfRoutines[LN].EndLine := LEndLine;
+        end
+        else
+          SkipRoutineHeaderOnly(LEndLine);
+      end
+      else
+        Advance;
+    end;
+  end;
+
+  if MatchKw('IMPLEMENTATION') then
+  begin
+    FImplLine := Peek(-1).Line;
+    while (Cur.Kind <> tkEof) and (not IsKw('INITIALIZATION')) and (not IsKw('FINALIZATION')) do
+    begin
+      if IsKw('END') and IsSym('.', 1) then
+      begin
+        FEndDotLine := Cur.Line;
+        Break;
+      end;
+      if IsKw('USES') then
+        ParseUses(nil, LUsesStart, LUsesEnd)
+      else if IsKw('RECORD') or IsKw('OBJECT') or IsKw('CLASS') then
+        SkipBalancedBlock
+      else if IsKw('PROCEDURE') or IsKw('FUNCTION') then
+      begin
+        if HasMarkerBefore(Cur.Line, LIntfMarkerLine, LIntfMarkerCol) then
+        begin
+          LProc := ParseCoroutineRoutine(LIntfMarkerLine, LIntfMarkerCol);
+          // Correlate interface stub span by routine name.
+          for I := 0 to Length(LIntfRoutines) - 1 do
+          begin
+            if SameText(LIntfRoutines[I].Name, LProc.Name) then
+            begin
+              LProc.IntfMarkerLine := LIntfRoutines[I].MarkerLine;
+              LProc.IntfHeaderLine := LIntfRoutines[I].HeaderLine;
+              LProc.IntfEndLine := LIntfRoutines[I].EndLine;
+            end;
+          end;
+          AddRoutine(LProc);
+        end
+        else
+        begin
+          LName := Peek(1).Text;
+          if LName <> '' then
+            ;
+          Advance;
+          SkipRoutineBody;
+        end;
+      end
+      else
+        Advance;
+    end;
+  end;
+
+  if Length(FRoutines) = 0 then
+    FDiags.AddError(FFileName, 1, 1, 'CORO000',
+      'No implementation procedure marked with { @coroutine } was found.');
+end;
+
+procedure TCoroParsedUnit.ValidateExpr(AExpr: TCoroExpr; AInCleanup, AInTryExcept,
+  AInUnsupportedFlow: Boolean; const AFlowKind: string; AStandaloneOk: Boolean);
+var
+  I: Integer;
+begin
+  if AExpr = nil then
+    Exit;
+  if IsAwaitExpr(AExpr) then
+  begin
+    if AInCleanup then
+      FDiags.AddError(FFileName, AExpr.Line, AExpr.Col, 'CORO004',
+        'Await is not allowed inside a finally or except cleanup block.')
+    else if AInTryExcept then
+      FDiags.AddError(FFileName, AExpr.Line, AExpr.Col, 'CORO006',
+        'try..except blocks cannot span an Await suspension point.')
+    else if AInUnsupportedFlow then
+      FDiags.AddError(FFileName, AExpr.Line, AExpr.Col, 'CORO008',
+        Format('Await inside a %s statement is not supported in this release.', [AFlowKind]))
+    else if not AStandaloneOk then
+      FDiags.AddError(FFileName, AExpr.Line, AExpr.Col, 'CORO005',
+        'Only standalone single Await(future) statements are supported.')
+    else if Length(AExpr.Args) <> 1 then
+      FDiags.AddError(FFileName, AExpr.Line, AExpr.Col, 'CORO007',
+        Format('Await expects exactly 1 argument, got %d.', [Length(AExpr.Args)]));
+    // Check nested Await inside argument list.
+    for I := 0 to Length(AExpr.Args) - 1 do
+      ValidateExpr(AExpr.Args[I], AInCleanup, AInTryExcept, AInUnsupportedFlow, AFlowKind, False);
     Exit;
   end;
-  for I := 0 to LProc.Body.Declarations.Count - 1 do
-  begin
-    LNested := TPasElement(LProc.Body.Declarations[I]);
-    if LNested is TPasProcedureBase then
-      ADiags.AddError(FFileName, LNested.SourceLinenumber,
-        GuessCol(LNested.SourceLinenumber, LNested.Name),
-        'CORO001', Format('Nested procedure "%s" is not supported inside a coroutine.',
-          [LNested.Name]));
+  ValidateExpr(AExpr.Left, AInCleanup, AInTryExcept, AInUnsupportedFlow, AFlowKind, False);
+  ValidateExpr(AExpr.Right, AInCleanup, AInTryExcept, AInUnsupportedFlow, AFlowKind, False);
+  for I := 0 to Length(AExpr.Args) - 1 do
+    ValidateExpr(AExpr.Args[I], AInCleanup, AInTryExcept, AInUnsupportedFlow, AFlowKind, False);
+end;
+
+procedure TCoroParsedUnit.ValidateStmt(AStmt: TCoroStmt; AInCleanup, AInTryExcept,
+  AInUnsupportedFlow: Boolean; const AFlowKind: string);
+var
+  I: Integer;
+begin
+  if AStmt = nil then
+    Exit;
+  case AStmt.Kind of
+    skEmpty: ;
+    skWith:
+      FDiags.AddError(FFileName, AStmt.Line, AStmt.Col, 'CORO002',
+        'The with statement is not supported inside a coroutine.');
+    skForIn:
+      FDiags.AddError(FFileName, AStmt.Line, AStmt.Col, 'CORO003',
+        'for..in loops are not supported inside a coroutine.');
+    skFor:
+      begin
+        ValidateExpr(AStmt.ForStart, AInCleanup, AInTryExcept, True, 'for', False);
+        ValidateExpr(AStmt.ForEnd, AInCleanup, AInTryExcept, True, 'for', False);
+        ValidateStmt(AStmt.Body, AInCleanup, AInTryExcept, True, 'for');
+      end;
+    skRepeat:
+      begin
+        for I := 0 to Length(AStmt.Stmts) - 1 do
+          ValidateStmt(AStmt.Stmts[I], AInCleanup, AInTryExcept, True, 'repeat');
+        ValidateExpr(AStmt.Expr, AInCleanup, AInTryExcept, True, 'repeat', False);
+      end;
+    skCase:
+      begin
+        ValidateExpr(AStmt.Expr, AInCleanup, AInTryExcept, True, 'case', False);
+        for I := 0 to Length(AStmt.CaseArms) - 1 do
+          ValidateStmt(AStmt.CaseArms[I].Body, AInCleanup, AInTryExcept, True, 'case');
+        ValidateStmt(AStmt.ElseBody, AInCleanup, AInTryExcept, True, 'case');
+      end;
+    skSimple:
+      ValidateExpr(AStmt.Expr, AInCleanup, AInTryExcept, AInUnsupportedFlow, AFlowKind, True);
+    skAssign:
+      begin
+        ValidateExpr(AStmt.Target, AInCleanup, AInTryExcept, AInUnsupportedFlow, AFlowKind, False);
+        ValidateExpr(AStmt.Expr, AInCleanup, AInTryExcept, AInUnsupportedFlow, AFlowKind, False);
+      end;
+    skRaise:
+      ValidateExpr(AStmt.Expr, AInCleanup, AInTryExcept, AInUnsupportedFlow, AFlowKind, False);
+    skIf:
+      begin
+        ValidateExpr(AStmt.Expr, AInCleanup, AInTryExcept, AInUnsupportedFlow, AFlowKind, False);
+        ValidateStmt(AStmt.Body, AInCleanup, AInTryExcept, AInUnsupportedFlow, AFlowKind);
+        ValidateStmt(AStmt.ElseBody, AInCleanup, AInTryExcept, AInUnsupportedFlow, AFlowKind);
+      end;
+    skWhile:
+      begin
+        ValidateExpr(AStmt.Expr, AInCleanup, AInTryExcept, AInUnsupportedFlow, AFlowKind, False);
+        ValidateStmt(AStmt.Body, AInCleanup, AInTryExcept, AInUnsupportedFlow, AFlowKind);
+      end;
+    skBlock:
+      for I := 0 to Length(AStmt.Stmts) - 1 do
+        ValidateStmt(AStmt.Stmts[I], AInCleanup, AInTryExcept, AInUnsupportedFlow, AFlowKind);
+    skTryFinally:
+      begin
+        for I := 0 to Length(AStmt.Stmts) - 1 do
+          ValidateStmt(AStmt.Stmts[I], AInCleanup, AInTryExcept, AInUnsupportedFlow, AFlowKind);
+        for I := 0 to Length(AStmt.CleanupStmts) - 1 do
+          ValidateStmt(AStmt.CleanupStmts[I], True, AInTryExcept, AInUnsupportedFlow, AFlowKind);
+      end;
+    skTryExcept:
+      begin
+        for I := 0 to Length(AStmt.Stmts) - 1 do
+          ValidateStmt(AStmt.Stmts[I], AInCleanup, True, AInUnsupportedFlow, AFlowKind);
+        for I := 0 to Length(AStmt.CleanupStmts) - 1 do
+          ValidateStmt(AStmt.CleanupStmts[I], True, AInTryExcept, AInUnsupportedFlow, AFlowKind);
+      end;
   end;
-  ValidateImpl(LProc.Body.Body, False, False, False, '', ADiags);
+end;
+
+procedure TCoroParsedUnit.ValidateRoutine(ARoutine: TCoroRoutineAst);
+var
+  I: Integer;
+begin
+  for I := 0 to Length(ARoutine.NestedProcs) - 1 do
+    FDiags.AddError(FFileName, ARoutine.NestedProcs[I].Line, ARoutine.NestedProcs[I].Col,
+      'CORO001', Format('Nested procedure "%s" is not supported inside a coroutine.',
+        [ARoutine.NestedProcs[I].Name]));
+  ValidateStmt(ARoutine.Body, False, False, False, '');
 end;
 
 function TCoroParsedUnit.ParseAndValidate(const AFileName: string; ADefines: TStrings;
   ADiags: TCoroDiagList): Boolean;
 var
-  LParser: TPasParser;
   I: Integer;
 begin
   Result := False;
+  FDiags := ADiags;
   FFileName := AFileName;
-  FMarkers := nil;
+  FUnitName := '';
+  FIntfLine := 0;
+  FImplLine := 0;
+  FEndDotLine := 0;
+  FIntfUsesLine := 0;
+  FIntfUsesEndLine := 0;
+  FIntfUsesList.Clear;
+  for I := 0 to Length(FRoutines) - 1 do
+    FRoutines[I].Free;
   FRoutines := nil;
-  if FModule <> nil then
-  begin
-    FModule.Release;
-    FModule := nil;
-  end;
+
   if not FileExists(AFileName) then
   begin
     ADiags.AddError(AFileName, 1, 1, 'CORO010', 'Input file does not exist.');
@@ -599,36 +1160,21 @@ begin
   end;
 
   LoadSourceLines(AFileName, FSourceLines);
-  if ADefines <> nil then
-    for I := 0 to ADefines.Count - 1 do
-      if ADefines[I] <> '' then
-        FScanner.AddDefine(ADefines[I]);
+  if not FLexer.Tokenize(AFileName, FSourceLines.Text, ADefines, ADiags) then
+    Exit;
 
-  LParser := TPasParser.Create(FScanner, FResolver, FEngine);
+  FToks := FLexer.Tokens;
+  FTokCount := FLexer.TokenCount;
+  FIdx := 0;
   try
-    try
-      FScanner.OpenFile(AFileName);
-      LParser.ParseMain(FModule);
-    except
-      on E: EParserError do
-      begin
-        ADiags.AddError(E.Filename, E.Row, E.Column, 'CORO010', E.Message);
-        Exit;
-      end;
-      on E: EScannerError do
-      begin
-        ADiags.AddError(FScanner.CurFilename, FScanner.CurRow, FScanner.CurColumn,
-          'CORO010', E.Message);
-        Exit;
-      end;
-    end;
-  finally
-    LParser.Free;
+    ParseUnit;
+  except
+    on ECoroParseAbort do
+      Exit;
   end;
 
-  CollectRoutines(ADiags);
   for I := 0 to Length(FRoutines) - 1 do
-    ValidateRoutine(FRoutines[I], ADiags);
+    ValidateRoutine(FRoutines[I]);
   Result := ADiags.ErrorCount = 0;
 end;
 
