@@ -16,6 +16,7 @@ type
     dsZlib,
     dsCrypto,
     dsSqlite,
+    dsSqlitePooled,
     {$IFDEF USE_ZSQLITE}
     dsZSqlite,
     {$ENDIF}
@@ -95,6 +96,7 @@ begin
     dsZlib: Result := 'Compression (ZLib Round-Trip)';
     dsCrypto: Result := 'Encryption (AES-256-CBC BCrypt)';
     dsSqlite: Result := 'SQLite WAL (Read/Write)';
+    dsSqlitePooled: Result := 'SQLite WAL (Reused Connection)';
     {$IFDEF USE_ZSQLITE}
     dsZSqlite: Result := 'SQLite WAL (ZSqlitePool Native)';
     {$ENDIF}

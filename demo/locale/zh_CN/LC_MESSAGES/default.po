@@ -85,6 +85,9 @@ msgstr "加密与解密（AES-256-CBC BCrypt）"
 msgid "SQLite WAL (Read/Write)"
 msgstr "SQLite WAL（并发读写）"
 
+msgid "SQLite WAL (Reused Connection)"
+msgstr "SQLite WAL（长连接复用）"
+
 msgid "SQLite WAL (ZSqlitePool Native)"
 msgstr "SQLite WAL（ZSqlitePool 原生连接池）"
 

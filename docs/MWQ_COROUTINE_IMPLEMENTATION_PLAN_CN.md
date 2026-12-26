@@ -394,6 +394,17 @@ FPC HeapTrc（`-gh`）实测 `2497 分配 / 2497 释放 / 0 未释放块`。短�
 
 结论：(1) FireDAC 连接创建与封装开销比原生 `sqlite3.dll` + 连接池慢约 25x–35x；(2) SQLite WAL 4 连接并发写存在严重 `-shm` 锁与缓存抖动（480 ops：`1322.62 ms` vs 单写车道 `27.22 ms`，单写车道快 **48.6x**）。未启用 `USE_ZSQLITE` 的目标（`VCL32`/`FMX32`/`LAZ64`）均保持 `10/10`（`Failed=0`）。
 
+**SQLite 三方拆解对照（`dsSqlite` vs `dsSqlitePooled` vs `dsZSqlite`，2026-12-27）：**
+新增 `dsSqlitePooled`（`SQLite WAL（长连接复用）`：单长连接 + 预编译 `TFDQuery`/`TSQLQuery`，走同一 `GSqliteWriteLock` 单写车道），用于剥离“每次重开连接”与“驱动抽象层”的各自开销：
+
+| 规模（Win64 探针） | FireDAC 每次重开（传统 / 协程） | FireDAC 长连接+预编译（传统 / 协程） | `ZSqlitePool` 原生直调（传统 / 协程） | 原生 vs 长连接 FireDAC |
+|---|---|---|---|---|
+| 12 ops | 20.03 / 113.87 ms | 9.71 / 7.50 ms | **0.85 / 0.90 ms** | **11.4x / 8.3x** |
+| 120 ops | 172.88 / 893.63 ms | 106.93 / 101.20 ms | **6.73 / 8.98 ms** | **15.9x / 11.3x** |
+| 480 ops | 815.81 / 3945.21 ms | 320.73 / 311.64 ms | **23.79 / 31.52 ms** | **13.5x / 9.9x** |
+
+全部 5 个 GUI 目标通过 `Failed=0`（`VCL32`/`FMX32`/`LAZ64` `11/11`；启用 `-dUSE_ZSQLITE` 的 `VCL64`/`FMX64` `12/12`）。Lazarus Win64 SQLDB 复用连接后 12 ops 亦从 `24 ms` 降至 `4 ms`/`<1 ms`。结论：**连接复用**先消除了 2.5x–12.7x 开销，**绕过 FireDAC `TDataSet`/`IFDPhys` 直调 `sqlite3.dll`（`SQLITE_OPEN_NOMUTEX`）** 还能再快 **10x–16x**。
+
 ## 9. M6　按需增加 Pascal 源码转换器
 
 **启动条件**　M4 的试点表明手写状态机在循环、嵌套等待或错误清理中反复出错，且 M1–M3 的运行接口已经稳定。用最小真实案例决定语法范围。宿主转换器不改变 DWScript 内部的暂停能力。

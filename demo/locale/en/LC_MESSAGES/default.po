@@ -85,6 +85,9 @@ msgstr "Encryption (AES-256-CBC BCrypt)"
 msgid "SQLite WAL (Read/Write)"
 msgstr "SQLite WAL (Read/Write)"
 
+msgid "SQLite WAL (Reused Connection)"
+msgstr "SQLite WAL (Reused Connection)"
+
 msgid "SQLite WAL (ZSqlitePool Native)"
 msgstr "SQLite WAL (ZSqlitePool Native)"
 

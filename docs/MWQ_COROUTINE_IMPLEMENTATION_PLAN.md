@@ -394,6 +394,17 @@ Added `dsZSqlite` (gated under `{$IFDEF USE_ZSQLITE}` so `src/` stays pure RTL a
 
 Findings: (1) FireDAC connection open/wrapper overhead accounted for ~25x–35x slowdown vs native `sqlite3.dll` + pooled `TZSqliteDb`. (2) Routing SQLite WAL writes across 4 competing connections caused severe `-shm` thrashing (`1322.62 ms` for 480 ops vs `27.22 ms` single-writer lane, **48.6x** faster). Non-`USE_ZSQLITE` builds (`VCL32`, `FMX32`, `LAZ64`) remain `10/10` (`Failed=0`).
 
+**3-way SQLite isolation (`dsSqlite` vs `dsSqlitePooled` vs `dsZSqlite`, 2026-12-27):**
+Added `dsSqlitePooled` (`SQLite WAL (Reused Connection)` — single long-lived connection + prepared `TFDQuery`/`TSQLQuery` inside `GSqliteWriteLock`) to isolate connection-reopen cost from driver-layer abstraction cost:
+
+| Scale (Win64 probe) | FireDAC Per-Op (Trad / Coro) | FireDAC Reused+Prepared (Trad / Coro) | `ZSqlitePool` Native (Trad / Coro) | Native vs Reused FireDAC |
+|---|---|---|---|---|
+| 12 ops | 20.03 / 113.87 ms | 9.71 / 7.50 ms | **0.85 / 0.90 ms** | **11.4x / 8.3x** |
+| 120 ops | 172.88 / 893.63 ms | 106.93 / 101.20 ms | **6.73 / 8.98 ms** | **15.9x / 11.3x** |
+| 480 ops | 815.81 / 3945.21 ms | 320.73 / 311.64 ms | **23.79 / 31.52 ms** | **13.5x / 9.9x** |
+
+All 5 GUI targets passed `Failed=0` (`VCL32`/`FMX32`/`LAZ64` `11/11`; `VCL64`/`FMX64` with `-dUSE_ZSQLITE` `12/12`). Note: on Lazarus Win64 SQLDB, reusing the connection alone dropped 12 ops from `24 ms` to `4 ms` / `<1 ms`. Conclusion: reusing the connection eliminates ~2.5x–12.7x overhead, while bypassing FireDAC's `TDataSet`/`IFDPhys` layer via direct `sqlite3.dll` (`SQLITE_OPEN_NOMUTEX`) delivers another **10x–16x** speedup.
+
 ## 9. M6 — Add a Pascal source translator if needed
 
 **Entry criteria** Start when the M4 pilot shows repeated mistakes in handwritten state machines involving loops, nested waits, or error cleanup, and the M1–M3 runtime interfaces are stable. Use the smallest real example to define the syntax subset. Translating host code does not change where DWScript can suspend internally.

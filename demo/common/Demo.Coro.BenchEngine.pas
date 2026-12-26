@@ -87,6 +87,23 @@ type
     Remaining: Integer;
   end;
 
+  {$IFDEF FPC}
+  PSharedSqlite = ^TSharedSqlite;
+  TSharedSqlite = record
+    Conn: TSQLite3Connection;
+    Trans: TSQLTransaction;
+    QryInsert: TSQLQuery;
+    QrySelect: TSQLQuery;
+  end;
+  {$ELSE}
+  PSharedSqlite = ^TSharedSqlite;
+  TSharedSqlite = record
+    Conn: TFDConnection;
+    QryInsert: TFDQuery;
+    QrySelect: TFDQuery;
+  end;
+  {$ENDIF}
+
   PWorkUnit = ^TWorkUnit;
   TWorkUnit = record
     Scenario: TDemoScenarioId;
@@ -94,6 +111,7 @@ type
     TempDir: string;
     ServerPort: Word;
     DbPath: string;
+    SharedSqlite: PSharedSqlite;
     {$IFDEF USE_ZSQLITE}
     ZSqlitePool: TZSqlitePool;
     {$ENDIF}
@@ -203,6 +221,7 @@ begin
     dsZlib: Result := 64 * AScale;
     dsCrypto: Result := 64 * AScale;
     dsSqlite: Result := 12 * AScale;
+    dsSqlitePooled: Result := 12 * AScale;
     {$IFDEF USE_ZSQLITE}
     dsZSqlite: Result := 12 * AScale;
     {$ENDIF}
@@ -619,6 +638,140 @@ begin
 end;
 {$ENDIF}
 
+procedure InitSharedSqlite(const ADbPath: string; out AShared: TSharedSqlite);
+begin
+  {$IFDEF FPC}
+  AShared.Conn := TSQLite3Connection.Create(nil);
+  AShared.Trans := TSQLTransaction.Create(nil);
+  AShared.QryInsert := TSQLQuery.Create(nil);
+  AShared.QrySelect := TSQLQuery.Create(nil);
+  try
+    AShared.Conn.DatabaseName := ADbPath;
+    AShared.Conn.Transaction := AShared.Trans;
+    AShared.QryInsert.Database := AShared.Conn;
+    AShared.QryInsert.Transaction := AShared.Trans;
+    AShared.QrySelect.Database := AShared.Conn;
+    AShared.QrySelect.Transaction := AShared.Trans;
+    AShared.Conn.Open;
+    AShared.Conn.ExecuteDirect('PRAGMA busy_timeout=5000;');
+    if AShared.Trans.Active then
+      AShared.Trans.Commit;
+    AShared.QryInsert.SQL.Text := 'INSERT OR REPLACE INTO bench (id, val) VALUES (:id, :val)';
+    AShared.QrySelect.SQL.Text := 'SELECT val FROM bench WHERE id = :id';
+  except
+    AShared.QrySelect.Free;
+    AShared.QryInsert.Free;
+    AShared.Trans.Free;
+    AShared.Conn.Free;
+    FillChar(AShared, SizeOf(AShared), 0);
+    raise;
+  end;
+  {$ELSE}
+  AShared.Conn := TFDConnection.Create(nil);
+  AShared.QryInsert := TFDQuery.Create(nil);
+  AShared.QrySelect := TFDQuery.Create(nil);
+  try
+    AShared.Conn.DriverName := 'SQLite';
+    AShared.Conn.ResourceOptions.SilentMode := True;
+    AShared.Conn.Params.Values['Database'] := ADbPath;
+    AShared.Conn.Params.Values['SharedCache'] := 'False';
+    AShared.Conn.Params.Values['LockingMode'] := 'Normal';
+    AShared.Conn.Params.Values['Synchronous'] := 'Normal';
+    AShared.Conn.Params.Values['BusyTimeout'] := '5000';
+    AShared.Conn.Connected := True;
+    AShared.Conn.ExecSQL('PRAGMA busy_timeout=5000;');
+    AShared.QryInsert.Connection := AShared.Conn;
+    AShared.QryInsert.SQL.Text := 'INSERT OR REPLACE INTO bench (id, val) VALUES (:id, :val)';
+    AShared.QryInsert.Params[0].AsInteger := 0;
+    AShared.QryInsert.Params[1].AsString := '';
+    AShared.QryInsert.Prepare;
+    AShared.QrySelect.Connection := AShared.Conn;
+    AShared.QrySelect.SQL.Text := 'SELECT val FROM bench WHERE id = :id';
+    AShared.QrySelect.Params[0].AsInteger := 0;
+    AShared.QrySelect.Prepare;
+  except
+    AShared.QrySelect.Free;
+    AShared.QryInsert.Free;
+    AShared.Conn.Free;
+    FillChar(AShared, SizeOf(AShared), 0);
+    raise;
+  end;
+  {$ENDIF}
+end;
+
+procedure FreeSharedSqlite(var AShared: TSharedSqlite);
+begin
+  {$IFDEF FPC}
+  AShared.QrySelect.Free;
+  AShared.QryInsert.Free;
+  AShared.Trans.Free;
+  AShared.Conn.Free;
+  {$ELSE}
+  AShared.QrySelect.Free;
+  AShared.QryInsert.Free;
+  AShared.Conn.Free;
+  {$ENDIF}
+  FillChar(AShared, SizeOf(AShared), 0);
+end;
+
+procedure ExecuteSqlitePooledUnit(AUnit: PWorkUnit);
+var
+  LExpected: string;
+  LS: PSharedSqlite;
+begin
+  LExpected := 'row-' + IntToStr(AUnit^.Index);
+  LS := AUnit^.SharedSqlite;
+  GSqliteWriteLock.Enter;
+  try
+    {$IFDEF FPC}
+    LS^.Trans.StartTransaction;
+    try
+      LS^.QryInsert.ParamByName('id').AsInteger := AUnit^.Index;
+      LS^.QryInsert.ParamByName('val').AsString := LExpected;
+      LS^.QryInsert.ExecSQL;
+      LS^.Trans.Commit;
+    except
+      LS^.Trans.Rollback;
+      raise;
+    end;
+    LS^.Trans.StartTransaction;
+    try
+      LS^.QrySelect.ParamByName('id').AsInteger := AUnit^.Index;
+      LS^.QrySelect.Open;
+      if LS^.QrySelect.FieldByName('val').AsString <> LExpected then
+        raise Exception.Create('SQLite pooled read mismatch');
+      LS^.QrySelect.Close;
+      LS^.Trans.Commit;
+    except
+      LS^.QrySelect.Close;
+      LS^.Trans.Rollback;
+      raise;
+    end;
+    {$ELSE}
+    LS^.Conn.StartTransaction;
+    try
+      LS^.QryInsert.Params[0].AsInteger := AUnit^.Index;
+      LS^.QryInsert.Params[1].AsString := LExpected;
+      LS^.QryInsert.ExecSQL;
+      LS^.Conn.Commit;
+    except
+      LS^.Conn.Rollback;
+      raise;
+    end;
+    LS^.QrySelect.Params[0].AsInteger := AUnit^.Index;
+    LS^.QrySelect.Open;
+    try
+      if LS^.QrySelect.Fields[0].AsString <> LExpected then
+        raise Exception.Create('SQLite pooled read mismatch');
+    finally
+      LS^.QrySelect.Close;
+    end;
+    {$ENDIF}
+  finally
+    GSqliteWriteLock.Leave;
+  end;
+end;
+
 {$IFDEF USE_ZSQLITE}
 procedure InitDemoZSqliteDb(const ADbPath, ADllPath: string; AMaxPool: Integer;
   out APool: TZSqlitePool);
@@ -781,6 +934,7 @@ begin
       dsZlib: ExecuteZlibUnit(AUnit);
       dsCrypto: ExecuteCryptoUnit(AUnit);
       dsSqlite: ExecuteSqliteUnit(AUnit);
+      dsSqlitePooled: ExecuteSqlitePooledUnit(AUnit);
       {$IFDEF USE_ZSQLITE}
       dsZSqlite: ExecuteZSqliteUnit(AUnit);
       {$ENDIF}
@@ -976,6 +1130,8 @@ var
   LBatch: TWorkBatch;
   LFrames: array of PDemoFrame;
   LDbPath: string;
+  LSharedSqlite: TSharedSqlite;
+  LHasSharedSqlite: Boolean;
   {$IFNDEF FPC}
   LDriverLink: TFDPhysSQLiteDriverLink;
   {$ENDIF}
@@ -998,6 +1154,8 @@ begin
   LCount := ScenarioUnitCount(AScenario, AConfig.ScaleFactor);
   Result.Operations := LCount;
   LDbPath := '';
+  FillChar(LSharedSqlite, SizeOf(LSharedSqlite), 0);
+  LHasSharedSqlite := False;
 
   {$IFNDEF FPC}
   LDriverLink := nil;
@@ -1005,7 +1163,7 @@ begin
   {$IFDEF USE_ZSQLITE}
   LZSqlitePool := nil;
   {$ENDIF}
-  if AScenario = dsSqlite then
+  if (AScenario = dsSqlite) or (AScenario = dsSqlitePooled) then
   begin
     {$IFDEF FPC}
     if AConfig.SqliteDllPath <> '' then
@@ -1018,6 +1176,11 @@ begin
     LDbPath := IncludeTrailingPathDelimiter(AConfig.TempDir) + 'coro_demo_bench.db';
     try
       InitDemoSqliteDb(LDbPath);
+      if AScenario = dsSqlitePooled then
+      begin
+        InitSharedSqlite(LDbPath, LSharedSqlite);
+        LHasSharedSqlite := True;
+      end;
     except
       on E: Exception do
       begin
@@ -1059,6 +1222,10 @@ begin
       LUnits[I]^.TempDir := AConfig.TempDir;
       LUnits[I]^.ServerPort := AConfig.ServerPort;
       LUnits[I]^.DbPath := LDbPath;
+      if LHasSharedSqlite then
+        LUnits[I]^.SharedSqlite := @LSharedSqlite
+      else
+        LUnits[I]^.SharedSqlite := nil;
       {$IFDEF USE_ZSQLITE}
       LUnits[I]^.ZSqlitePool := LZSqlitePool;
       {$ENDIF}
@@ -1165,6 +1332,8 @@ begin
       LUnitPool.Release(LUnits[I]);
     end;
     LUnitPool.Free;
+    if LHasSharedSqlite then
+      FreeSharedSqlite(LSharedSqlite);
     {$IFDEF USE_ZSQLITE}
     if LZSqlitePool <> nil then
     begin
