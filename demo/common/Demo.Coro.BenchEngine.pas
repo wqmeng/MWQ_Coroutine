@@ -154,6 +154,7 @@ type
 
 var
   GQpcFreq: Int64;
+  GQpcBase: Int64;
   GSqliteWriteLock: SyncObjs.TCriticalSection;
   GPoolLock: SyncObjs.TCriticalSection;
   GPoolWakeWorkers: SyncObjs.TEvent;
@@ -199,7 +200,12 @@ begin
   if GQpcFreq = 0 then
     QueryPerformanceFrequency(GQpcFreq);
   if QueryPerformanceCounter(LCounter) and (GQpcFreq > 0) then
-    Result := (LCounter * 1000.0) / GQpcFreq
+  begin
+    // Subtract baseline in Int64 before scaling to Double so 53-bit mantissa keeps sub-us precision.
+    if GQpcBase = 0 then
+      GQpcBase := LCounter;
+    Result := ((LCounter - GQpcBase) * 1000.0) / GQpcFreq;
+  end
   else
     Result := 0;
 end;
