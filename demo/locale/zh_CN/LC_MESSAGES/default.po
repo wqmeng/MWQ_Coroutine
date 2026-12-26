@@ -1,0 +1,101 @@
+msgid ""
+msgstr ""
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+"Language: zh_CN\n"
+
+msgid "MWQ_Coroutine Stress & Comparison Demo"
+msgstr "MWQ_Coroutine 压力测试与性能对比演示"
+
+msgid "Run All (Traditional vs Coroutine)"
+msgstr "运行全部（传统对比协程）"
+
+msgid "Run Selected"
+msgstr "运行所选场景"
+
+msgid "Language"
+msgstr "语言"
+
+msgid "Ready."
+msgstr "就绪。"
+
+msgid "Running benchmarks..."
+msgstr "正在运行压测..."
+
+msgid "All benchmarks completed."
+msgstr "全部压测已完成。"
+
+msgid "Scenario"
+msgstr "测试场景"
+
+msgid "Traditional (ms)"
+msgstr "传统模式 (ms)"
+
+msgid "Coroutine (ms)"
+msgstr "协程模式 (ms)"
+
+msgid "Speedup"
+msgstr "加速比"
+
+msgid "UI Stall Trad (ms)"
+msgstr "传统卡顿 (ms)"
+
+msgid "UI Stall Coro (ms)"
+msgstr "协程卡顿 (ms)"
+
+msgid "Status"
+msgstr "状态"
+
+msgid "SVG Preview"
+msgstr "SVG 预览"
+
+msgid "Performance Comparison (ms, lower is better)"
+msgstr "性能对比（ms，越低越快）"
+
+msgid "Traditional"
+msgstr "传统"
+
+msgid "Coroutine"
+msgstr "协程"
+
+msgid "PASS"
+msgstr "通过"
+
+msgid "FAIL"
+msgstr "失败"
+
+msgid "File I/O (Concurrent Read/Write)"
+msgstr "文件 I/O（并发读写）"
+
+msgid "Stream (Memory Copy & Seek)"
+msgstr "内存流（复制与定位）"
+
+msgid "JSON (Serialize & Parse)"
+msgstr "JSON（序列化与解析）"
+
+msgid "SVG (Generate, Save & Load)"
+msgstr "SVG（生成、读写与显示）"
+
+msgid "Compression (ZLib Round-Trip)"
+msgstr "压缩与解压（ZLib 往返）"
+
+msgid "Encryption (AES-256-CBC BCrypt)"
+msgstr "加密与解密（AES-256-CBC BCrypt）"
+
+msgid "SQLite WAL (Read/Write)"
+msgstr "SQLite WAL（并发读写）"
+
+msgid "HTTP GET/POST (Loopback)"
+msgstr "HTTP GET/POST（本机回环）"
+
+msgid "WebSocket (Echo Loopback)"
+msgstr "WebSocket（回环回显）"
+
+msgid "Producer-Consumer (Multi-Task)"
+msgstr "生产者-消费者（多任务）"
+
+msgid "UI Heartbeat: %d ticks | Max Stall: %.1f ms"
+msgstr "界面心跳：%d 次 | 最大卡顿：%.1f ms"
+
+msgid "Completed %d scenarios. Failed: %d."
+msgstr "已完成 %d 个场景，失败：%d。"

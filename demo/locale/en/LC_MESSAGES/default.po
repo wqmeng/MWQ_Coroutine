@@ -1,0 +1,101 @@
+msgid ""
+msgstr ""
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+"Language: en\n"
+
+msgid "MWQ_Coroutine Stress & Comparison Demo"
+msgstr "MWQ_Coroutine Stress & Comparison Demo"
+
+msgid "Run All (Traditional vs Coroutine)"
+msgstr "Run All (Traditional vs Coroutine)"
+
+msgid "Run Selected"
+msgstr "Run Selected"
+
+msgid "Language"
+msgstr "Language"
+
+msgid "Ready."
+msgstr "Ready."
+
+msgid "Running benchmarks..."
+msgstr "Running benchmarks..."
+
+msgid "All benchmarks completed."
+msgstr "All benchmarks completed."
+
+msgid "Scenario"
+msgstr "Scenario"
+
+msgid "Traditional (ms)"
+msgstr "Traditional (ms)"
+
+msgid "Coroutine (ms)"
+msgstr "Coroutine (ms)"
+
+msgid "Speedup"
+msgstr "Speedup"
+
+msgid "UI Stall Trad (ms)"
+msgstr "UI Stall Trad (ms)"
+
+msgid "UI Stall Coro (ms)"
+msgstr "UI Stall Coro (ms)"
+
+msgid "Status"
+msgstr "Status"
+
+msgid "SVG Preview"
+msgstr "SVG Preview"
+
+msgid "Performance Comparison (ms, lower is better)"
+msgstr "Performance Comparison (ms, lower is better)"
+
+msgid "Traditional"
+msgstr "Traditional"
+
+msgid "Coroutine"
+msgstr "Coroutine"
+
+msgid "PASS"
+msgstr "PASS"
+
+msgid "FAIL"
+msgstr "FAIL"
+
+msgid "File I/O (Concurrent Read/Write)"
+msgstr "File I/O (Concurrent Read/Write)"
+
+msgid "Stream (Memory Copy & Seek)"
+msgstr "Stream (Memory Copy & Seek)"
+
+msgid "JSON (Serialize & Parse)"
+msgstr "JSON (Serialize & Parse)"
+
+msgid "SVG (Generate, Save & Load)"
+msgstr "SVG (Generate, Save & Load)"
+
+msgid "Compression (ZLib Round-Trip)"
+msgstr "Compression (ZLib Round-Trip)"
+
+msgid "Encryption (AES-256-CBC BCrypt)"
+msgstr "Encryption (AES-256-CBC BCrypt)"
+
+msgid "SQLite WAL (Read/Write)"
+msgstr "SQLite WAL (Read/Write)"
+
+msgid "HTTP GET/POST (Loopback)"
+msgstr "HTTP GET/POST (Loopback)"
+
+msgid "WebSocket (Echo Loopback)"
+msgstr "WebSocket (Echo Loopback)"
+
+msgid "Producer-Consumer (Multi-Task)"
+msgstr "Producer-Consumer (Multi-Task)"
+
+msgid "UI Heartbeat: %d ticks | Max Stall: %.1f ms"
+msgstr "UI Heartbeat: %d ticks | Max Stall: %.1f ms"
+
+msgid "Completed %d scenarios. Failed: %d."
+msgstr "Completed %d scenarios. Failed: %d."
