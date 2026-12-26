@@ -63,6 +63,9 @@ type
     function HasPending: Boolean;
     /// <summary>Stops accepting new events while keeping existing events drainable.</summary>
     procedure Close;
+    /// <summary>Pre-allocates at least AMinCapacity ring slots to avoid runtime growth.</summary>
+    /// <param name="AMinCapacity">Minimum ring buffer capacity.</param>
+    procedure Reserve(AMinCapacity: Integer);
     /// <summary>Current number of queued events.</summary>
     property Count: Integer read GetCount;
     /// <summary>True after Close has been called.</summary>
@@ -188,6 +191,26 @@ begin
   FLock.Enter;
   try
     FClosed := True;
+  finally
+    FLock.Leave;
+  end;
+end;
+
+procedure TCoroInbox.Reserve(AMinCapacity: Integer);
+var
+  LOldCap, I: Integer;
+  LNewBuf: TEventArray;
+begin
+  FLock.Enter;
+  try
+    LOldCap := Length(FBuffer);
+    if AMinCapacity <= LOldCap then
+      Exit;
+    SetLength(LNewBuf, AMinCapacity);
+    for I := 0 to FCount - 1 do
+      LNewBuf[I] := FBuffer[(FHead + I) mod LOldCap];
+    FBuffer := LNewBuf;
+    FHead := 0;
   finally
     FLock.Leave;
   end;

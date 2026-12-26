@@ -33,6 +33,13 @@ A step is one independently verifiable change. Split large checklist items into 
 
 Start the next step only after verification, commit, and push succeed. If any of these fails, preserve the work, resolve the issue, and retry. Report any unresolved blocker. Do not force-push or squash published steps.
 
+## Memory management and low-allocation paths
+
+- Minimize runtime heap allocations on scheduling, wake, timer, and frame paths.
+- Prefer ring-buffer queues, pre-allocated slot arrays or fixed-block slab pools (`TCoroBlockPool`), and stack-allocated value records (`TCoroHandle`, `TCoroWaitToken`, `TCoroContext`, `TCoroTimerEntry`, `TCoroInboxEvent`, `TCoroErrorSnapshot`).
+- Provide `Reserve` entry points where capacities are known at startup so steady-state execution does not reallocate.
+- Finalize managed fields inside pooled blocks before returning them to a free-list, and keep block addresses stable across pool growth.
+
 ## Delphi comments
 
 - Write and maintain concise, English-only comments in the same change as the code they describe. Explain the intent, ownership, thread affinity, or cancellation behavior where it matters. Follow the [Delphi comment style guide](https://docwiki.embarcadero.com/RADStudio/Florence/en/Delphi_Comments). Use `//` for short notes and `{ ... }` for block comments. Avoid restating obvious code.

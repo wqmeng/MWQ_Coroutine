@@ -33,6 +33,13 @@
 
 只有验证、提交和推送均成功后，才能开始下一步。任何环节失败时，保留改动，解决问题后重试。仍有阻塞时如实报告。禁止强制推送或压缩已发布的步骤提交。
 
+## 内存管理与低分配路径
+
+- 在调度、唤醒、定时和协程帧热路径上尽量减少运行时堆内存分配。
+- 优先采用环形缓存队列、预分配槽位数组或定长分块对象内存池（`TCoroBlockPool`），以及函数栈上的值记录（`TCoroHandle`、`TCoroWaitToken`、`TCoroContext`、`TCoroTimerEntry`、`TCoroInboxEvent`、`TCoroErrorSnapshot`）。
+- 对启动时已知容量上限的结构提供 `Reserve` 预留入口，确保稳态运行不触发扩容分配。
+- 将对象块归还空闲链表前须先对托管字段执行 `Finalize`，且内存池扩容时必须保持既有块地址稳定。
+
 ## Delphi 代码注释
 
 - 编写或修改代码时，同步添加或修订简要的纯英文注释。按需说明设计意图、资源所有权、线程归属或取消行为。遵循 [Delphi 官方注释风格指南](https://docwiki.embarcadero.com/RADStudio/Florence/en/Delphi_Comments)。简短说明使用 `//`，块注释使用 `{ ... }`，避免复述代码。

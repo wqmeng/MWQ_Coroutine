@@ -16,7 +16,8 @@ uses
   Test.Coro.Runner,
   Test.Coro.Core,
   Test.Coro.Timer,
-  Test.Coro.Scheduler;
+  Test.Coro.Scheduler,
+  Test.Coro.Pool;
 
 procedure Runner_FailingCheck_ReportsFailure;
 begin
@@ -46,6 +47,7 @@ begin
     RunCoreTests;
     RunTimerTests;
     RunSchedulerTests;
+    RunPoolTests;
   end;
   FinishTests;
 end.

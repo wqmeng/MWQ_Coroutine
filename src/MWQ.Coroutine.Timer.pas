@@ -79,6 +79,9 @@ type
     function PopDue(ANowMs: Int64; out AEntry: TCoroTimerEntry): Boolean;
     /// <summary>Removes all active timers from the heap.</summary>
     procedure Clear;
+    /// <summary>Pre-allocates internal slot and heap storage to avoid runtime growth.</summary>
+    /// <param name="AMinCapacity">Minimum timer capacity to reserve.</param>
+    procedure Reserve(AMinCapacity: Integer);
     /// <summary>Time domain represented by this heap.</summary>
     property Domain: TCoroTimeDomain read FDomain;
     /// <summary>Number of currently active timers.</summary>
@@ -347,6 +350,26 @@ begin
   for I := FCount - 1 downto 0 do
     ReleaseSlot(FHeap[I]);
   FCount := 0;
+end;
+
+procedure TCoroTimerHeap.Reserve(AMinCapacity: Integer);
+var
+  LOldSlotLen, I: Integer;
+begin
+  LOldSlotLen := Length(FSlots);
+  if AMinCapacity > LOldSlotLen then
+  begin
+    SetLength(FSlots, AMinCapacity);
+    for I := LOldSlotLen to AMinCapacity - 1 do
+    begin
+      FSlots[I].Generation := 1;
+      FSlots[I].HeapPos := -1;
+      FSlots[I].NextFree := -1;
+      FSlots[I].Active := False;
+    end;
+  end;
+  if AMinCapacity > Length(FHeap) then
+    SetLength(FHeap, AMinCapacity);
 end;
 
 end.

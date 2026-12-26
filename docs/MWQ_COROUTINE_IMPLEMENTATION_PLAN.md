@@ -2,7 +2,7 @@
 
 [Chinese supplement](MWQ_COROUTINE_IMPLEMENTATION_PLAN_CN.md)
 
-> **Status** M1 is complete on DCC32 37.0, DCC64 37.0, and FPC 3.2.2 Win32 (`23/23` shared tests passing, warning-free, FPC HeapTrc 0 unfreed blocks). Next: M1 pre-allocated pool / zero-alloc steady-state hardening and M2 (`Event`, `Future`, `Cancel`). Section 10.1 reports results from standalone probes.
+> **Status** M1 is complete on DCC32 37.0, DCC64 37.0, and FPC 3.2.2 Win32 (`26/26` shared tests passing, warning-free, FPC HeapTrc 0 unfreed blocks), including `TCoroBlockPool` and `Reserve` pre-allocation APIs. Next: M2 (`Event`, `Future`, `Cancel`) using pooled/pre-allocated storage. Section 10.1 reports results from standalone probes.
 >
 > **Maintenance** Since 2026-12-26, this English document has been the authoritative record of development progress, acceptance results, and plan revisions in this repository. Keep the Chinese supplement in sync. The original TradeHub plan is archived. Commit `8c4eea1` preserves the full text as imported.
 

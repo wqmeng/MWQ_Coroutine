@@ -181,6 +181,13 @@ type
     /// <summary>Triggers a host wakeup without executing Poll inline.</summary>
     /// <remarks>Useful for testing lost-wakeup invariants on the host boundary.</remarks>
     procedure RequestWakeup;
+    /// <summary>Pre-allocates internal slots, ready ring, inbox ring, and timer heaps.</summary>
+    /// <param name="ASlotCapacity">Minimum coroutine frame slot capacity.</param>
+    /// <param name="AReadyCapacity">Minimum ready ring capacity.</param>
+    /// <param name="AInboxCapacity">Minimum cross-thread inbox ring capacity.</param>
+    /// <param name="ATimerCapacity">Minimum timer capacity for each domain heap.</param>
+    procedure Reserve(ASlotCapacity: Integer; AReadyCapacity: Integer = 0;
+      AInboxCapacity: Integer = 0; ATimerCapacity: Integer = 0);
     /// <summary>Runs bounded batches of inbox, timer, and ready work on the owner thread.</summary>
     /// <param name="AMaxSteps">Maximum number of coroutine resume steps to execute.</param>
     /// <param name="AMaxBudgetMs">Optional wall-clock budget in milliseconds (0 disables time cap).</param>
@@ -687,6 +694,59 @@ end;
 procedure TCoroScheduler.RequestWakeup;
 begin
   SignalWakeup;
+end;
+
+procedure TCoroScheduler.Reserve(ASlotCapacity, AReadyCapacity, AInboxCapacity,
+  ATimerCapacity: Integer);
+var
+  LOldLen, I: Integer;
+  LNewReady: THandleArray;
+begin
+  LOldLen := Length(FSlots);
+  if ASlotCapacity > LOldLen then
+  begin
+    SetLength(FSlots, ASlotCapacity);
+    for I := LOldLen to ASlotCapacity - 1 do
+    begin
+      FSlots[I].Generation := 1;
+      FSlots[I].State := csCompleted;
+      FSlots[I].WaitSequence := 0;
+      FSlots[I].CancelRequested := False;
+      FSlots[I].InReadyQueue := False;
+      FSlots[I].Active := False;
+      FSlots[I].Frame := nil;
+      FSlots[I].ResumeFn := nil;
+      FSlots[I].FinalizeFn := nil;
+      FSlots[I].UserData := nil;
+      FSlots[I].ActiveTimerId := CORO_INVALID_TIMER_ID;
+      FSlots[I].ActiveTimerDomain := tdRealTime;
+      FSlots[I].WaitResult := wrCompleted;
+      FSlots[I].PendingPayload := nil;
+      FSlots[I].PendingRelease := nil;
+      FSlots[I].WaitCleanup := nil;
+      FSlots[I].WaitCleanupData := nil;
+      FSlots[I].HasError := False;
+      ClearErrorSnapshot(FSlots[I].LastError);
+      FSlots[I].NextFree := -1;
+    end;
+  end;
+
+  if AReadyCapacity > Length(FReadyQueue) then
+  begin
+    SetLength(LNewReady, AReadyCapacity);
+    for I := 0 to FReadyCount - 1 do
+      LNewReady[I] := FReadyQueue[(FReadyHead + I) mod Length(FReadyQueue)];
+    FReadyQueue := LNewReady;
+    FReadyHead := 0;
+  end;
+
+  if AInboxCapacity > 0 then
+    FInbox.Reserve(AInboxCapacity);
+  if ATimerCapacity > 0 then
+  begin
+    FRealTimers.Reserve(ATimerCapacity);
+    FSimTimers.Reserve(ATimerCapacity);
+  end;
 end;
 
 function TCoroScheduler.PostWake(const AToken: TCoroWaitToken; AResult: TCoroWaitResult;
