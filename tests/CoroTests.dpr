@@ -14,7 +14,8 @@ uses
   {$ENDIF}
   SysUtils,
   Test.Coro.Runner,
-  Test.Coro.Core;
+  Test.Coro.Core,
+  Test.Coro.Timer;
 
 procedure Runner_FailingCheck_ReportsFailure;
 begin
@@ -42,6 +43,7 @@ begin
   begin
     RunTest('Runner_FailingCheck_PreservesMessage', Runner_FailingCheck_PreservesMessage);
     RunCoreTests;
+    RunTimerTests;
   end;
   FinishTests;
 end.
