@@ -1,0 +1,5 @@
+root = true
+
+[*.{pas,pp,inc,dpr,dpk,lpr}]
+charset = utf-8-bom
+end_of_line = crlf

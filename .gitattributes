@@ -1,0 +1,6 @@
+*.pas text eol=crlf
+*.pp text eol=crlf
+*.inc text eol=crlf
+*.dpr text eol=crlf
+*.dpk text eol=crlf
+*.lpr text eol=crlf
