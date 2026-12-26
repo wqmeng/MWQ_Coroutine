@@ -338,6 +338,18 @@ Add comparison cases to `MWQ_StockPack/DXUnitTests/Test.MWQ.Client.StrategyCorou
 
 Use the existing nonblocking path as the primary baseline. Report only measured changes as benefits. Coroutine scheduling cannot preempt a single long-running `Eval` and does not guarantee smaller market data caches or faster indicator calculations.
 
+**Initial core benchmark baseline (`tests/CoroBench.dpr`, 2026-12-26):**
+
+| Benchmark | DCC32 37.0 (`-$O+`) | DCC64 37.0 (`-$O+`) | FPC 3.2.2 Win32 (`-O2`) |
+|---|---|---|---|
+| `Yield_2k_x50_Pooled` (102,320 steps) | 3.21 ms (31.9M steps/s, 1 slab) | 3.74 ms (27.4M steps/s, 1 slab) | 7.15 ms (14.3M steps/s, 1 slab) |
+| `Yield_2k_x50_HeapNew` (102,320 steps) | 3.24 ms (31.5M steps/s) | 3.61 ms (28.3M steps/s) | 7.45 ms (13.7M steps/s) |
+| `Timer_ExpiryStorm_10k` (10,000 timers) | 5.28 ms (1.89M timers/s) | 5.36 ms (1.87M timers/s) | 6.40 ms (1.56M timers/s) |
+| `Cancel_Storm_10k` (10,000 cancels) | 5.09 ms (1.96M cancels/s) | 5.07 ms (1.97M cancels/s) | 5.79 ms (1.73M cancels/s) |
+| `CrossThread_Burst_8x1k` (8 threads × 1k) | 4.12 ms (1.94M ops/s, P50=1235 us, P99=2086 us) | 3.69 ms (2.17M ops/s, P50=1246 us, P99=2193 us) | 3.89 ms (2.06M ops/s, P50=1406 us, P99=2199 us) |
+
+FPC HeapTrc (`-gh`) verified `2497 allocated / 2497 freed / 0 unfreed blocks`. Short-lock `TCoroInbox` already sustains ~1.9M–2.2M cross-thread wakes/s, so lock-free replacement is not needed yet.
+
 ## 9. M6 — Add a Pascal source translator if needed
 
 **Entry criteria** Start when the M4 pilot shows repeated mistakes in handwritten state machines involving loops, nested waits, or error cleanup, and the M1–M3 runtime interfaces are stable. Use the smallest real example to define the syntax subset. Translating host code does not change where DWScript can suspend internally.
