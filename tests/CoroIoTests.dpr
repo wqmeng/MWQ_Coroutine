@@ -9,7 +9,8 @@
 uses
   SysUtils,
   Test.Coro.Runner,
-  Test.Coro.IO.Files;
+  Test.Coro.IO.Files,
+  Test.Coro.IO.Http;
 
 var
   LTempDir: string;
@@ -19,5 +20,6 @@ begin
   else
     LTempDir := GetEnvironmentVariable('TEMP');
   RunFileIoTests(LTempDir);
+  RunHttpIoTests;
   FinishTests;
 end.
