@@ -2,7 +2,7 @@
 
 [Chinese supplement](MWQ_COROUTINE_IMPLEMENTATION_PLAN_CN.md)
 
-> **Status** **Major milestone reached (`v1.0.0-runtime-core`) — paused by plan.** Phase 1 pure cross-Delphi/FPC stackless coroutine runtime core (M1, M2, and M3 core: `Types`, `Core`, `Clock`, `Timer`, `Pool`, `Inbox`, `Scheduler`, `Event`, `Future`, `Cancel`, `Stats`, `Request`) is complete and verified on DCC32 37.0, DCC64 37.0, and FPC 3.2.2 Win32 (`43/43` shared tests passing, warning-free, FPC HeapTrc 0 unfreed blocks). Next stage (paused awaiting go-ahead): integrate async workloads and run functional acceptance tests against common Delphi and Lazarus/FPC libraries (`MWQ.ThreadPool`, HTTP, SQLite, CrossSocket, etc.) before starting Phase 2 (M6 Pascal source translator). Section 10.1 reports results from standalone probes.
+> **Status** **Phase 1 milestone `v1.0.0-runtime-core` reached.** Isolated ecosystem library integration acceptance tests (File/IOCP, HTTP, SQLite WAL, CrossSocket, and read-only `MWQ.ThreadPool` adapter) are starting inside `MWQ_Coroutine` without modifying external repositories. **M4 TradeHub host pilot is deferred** to keep TradeHub unchanged and stable. Section 10.1 reports results from standalone probes.
 >
 > **Maintenance** Since 2026-12-26, this English document has been the authoritative record of development progress, acceptance results, and plan revisions in this repository. Keep the Chinese supplement in sync. The original TradeHub plan is archived. Commit `8c4eea1` preserves the full text as imported.
 
@@ -298,7 +298,9 @@ Unused drivers and platforms do not block the M4 strategy pilot.
 | Race cancellation against normal completion, failure, or shutdown. | Cover both successful cancellation and cancellation that arrives too late. The wait has one outcome. The underlying request is finalized exactly once. The in-flight count is zero after shutdown. |
 | Delay a commit in an isolated test database. Let the wait time out first, then run separate commit and rollback cases. | Read the final records independently through the repository. Verify that there are no duplicate writes, open transactions, or connections still checked out. |
 
-## 7. M4 — Verify migration with unchanged scripts in the TradeHub pilot
+## 7. M4 — Verify migration with unchanged scripts in the TradeHub pilot *(Deferred)*
+
+> **Deferred (2026-12-26)** Per project direction, the TradeHub host pilot is deferred to avoid modifying `MWQ_StockPack` / `TradeHub` while TradeHub runs on its existing framework. Run isolated library integration acceptance tests inside `MWQ_Coroutine` first.
 
 **Integration points** Add `MWQ_StockPack/src/Client/MWQ.Client.StrategyCoroutine.pas`. Integrate through `src/View/FMX.SymbolProvider.pas` and reuse the existing queuing and lifecycle controls in `src/Client/MWQ.Client.TaskKinds.pas`. Preserve `FMX.TradeExpression`, the DWScript interpreter, and the original `.dws` files.
 

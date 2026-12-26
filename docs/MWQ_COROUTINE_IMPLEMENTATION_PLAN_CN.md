@@ -2,7 +2,7 @@
 
 [英文主文档](MWQ_COROUTINE_IMPLEMENTATION_PLAN.md)
 
-> **当前进度**　**重大里程碑已达成（`v1.0.0-runtime-core`）——按计划暂停推进。** 第一阶段跨 Delphi/FPC 纯无栈协程运行库内核（M1、M2 与 M3 核心：`Types`、`Core`、`Clock`、`Timer`、`Pool`、`Inbox`、`Scheduler`、`Event`、`Future`、`Cancel`、`Stats`、`Request`）已在 DCC32 37.0、DCC64 37.0 与 FPC 3.2.2 Win32 全部验收通过（`43/43` 共同测试零警告通过，FPC HeapTrc 0 泄漏块）。下一步（暂停等待启动确认）：接入各类异步场景，完成 Delphi 与 Lazarus/FPC 常用开发库（`MWQ.ThreadPool`、HTTP、SQLite、CrossSocket 等）的功能性对接验收测试并达成对应里程碑后，再进入第二阶段（M6 Pascal 源码转换器）。第 10.1 节记录的是独立探针结果。
+> **当前进度**　**第一阶段里程碑 `v1.0.0-runtime-core` 已达成。** 现已在 `MWQ_Coroutine` 仓库内启动隔离的常用库异步对接验收测试（文件流/IOCP、HTTP、SQLite WAL、CrossSocket 与只读 `MWQ.ThreadPool` 适配器），不修改任何外部仓库。**M4 TradeHub 宿主试点暂缓**，以保持 TradeHub 原框架稳定运行。第 10.1 节记录的是独立探针结果。
 >
 > **维护约定**　自 2026-12-26 起，协程库的开发进度、验收结果与计划修订统一以本仓库的英文主文档为准，本中文补充版同步维护。TradeHub 原计划已归档，迁入时的完整原文见提交 `8c4eea1`。
 
@@ -298,7 +298,9 @@ end;
 | 取消与正常完成、失败或停机竞争 | 分别覆盖取消成功及取消未赶上完成。等待只有一个结果，底层请求只收尾一次，停机后在途数为零 |
 | 隔离测试库中延迟提交，先触发等待超时，再分别提交或回滚 | 通过 Repository 独立读取并核对最终记录，无重复写入、遗留事务或占用连接 |
 
-## 7. M4　TradeHub 宿主试点，用真实策略验证零改动迁移
+## 7. M4　TradeHub 宿主试点，用真实策略验证零改动迁移 *（暂缓）*
+
+> **暂缓说明（2026-12-26）**　按当前决定，暂缓 TradeHub 宿主试点，避免改动 `MWQ_StockPack` / `TradeHub` 影响 TradeHub 现有运行状态。先在 `MWQ_Coroutine` 仓库内完成隔离的常用库异步对接验收测试。
 
 **接入位置**　拟新增 `MWQ_StockPack/src/Client/MWQ.Client.StrategyCoroutine.pas`。从 `src/View/FMX.SymbolProvider.pas` 接入，在 `src/Client/MWQ.Client.TaskKinds.pas` 复用现有排队和生命周期控制。保留 `FMX.TradeExpression`、DWScript 解释器和原 `.dws` 文件。
 
