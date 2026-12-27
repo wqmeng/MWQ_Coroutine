@@ -274,11 +274,11 @@ call "E:\git\Delphi\MWQ_Coroutine\tools\coro-prebuild.bat" "$(PROJECTDIR)\src" "
 
 | 操作 | Delphi（`.dproj` `Base` 配置） | Lazarus（`.lpi` 编译选项） |
 |---|---|---|
-| **启用（Enable）** | 向 `PreBuildEvent` 追加 `call "<repo>\tools\coro-prebuild.bat" "$(PROJECTDIR)." "$(PROJECTDIR)coro_gen" --map-dir "$(PROJECTDIR)coro_gen" --emit-line`（保留原有命令），置 `PreBuildEventCancelOnError=True`，向 `DCC_UnitSearchPath` 加入 `coro_gen`，并标记项目已修改。 | 向 `ExecuteBefore.Command` 追加 `"<repo>\tools\coro-prebuild.bat" . coro_gen --map-dir coro_gen --emit-line -dFPC`（POSIX 下为 `.sh`，原有命令以 `&&` 保留），置 `CompileReasons := crAll`，向 `OtherUnitFiles` 加入 `coro_gen`，并标记项目与编译选项已修改。 |
+| **启用（Enable）** | 向 `PreBuildEvent` 追加 `call "<repo>\tools\coro-prebuild.bat" "$(PROJECTDIR)\." "$(PROJECTDIR)\coro_gen" --map-dir "$(PROJECTDIR)\coro_gen" --emit-line`（保留原有命令），置 `PreBuildEventCancelOnError=True`，向 `DCC_UnitSearchPath` 加入 `coro_gen`，并标记项目已修改。 | 向 `ExecuteBefore.Command` 追加 `"<repo>\tools\coro-prebuild.bat" . coro_gen --map-dir coro_gen --emit-line -dFPC`（POSIX 下为 `.sh`，原有命令以 `&&` 保留），置 `CompileReasons := crAll`，向 `OtherUnitFiles` 加入 `coro_gen`，并标记项目与编译选项已修改。 |
 | **禁用（Disable）** | 仅精确移除 `PreBuildEvent` 中的 `coro-prebuild` 片段（仅在清空时复位 `PreBuildEventCancelOnError`），并从 `DCC_UnitSearchPath` 移除 `coro_gen`。用户其他命令与路径原样保留。 | 仅精确移除 `ExecuteBefore.Command` 中的 `coro-prebuild` 片段，并从 `OtherUnitFiles` 移除 `coro_gen`。用户其他命令与路径原样保留。 |
 | **磁盘文件安全** | 不删除 `coro_gen/` 中已生成的 `.pas` / `.map` 文件。 | 不删除 `coro_gen/` 中已生成的 `.pas` / `.map` 文件。 |
 
-> **为什么 Delphi 端写 `"$(PROJECTDIR)."`？** 因为 `$(PROJECTDIR)` 末尾自带反斜杠 `\`，直接写 `"$(PROJECTDIR)"` 在 Windows 命令行解析下会把末尾引号转义（`\"`）；加上 `.` 即可安全规避。
+> **为什么 Delphi 端写 `"$(PROJECTDIR)\."` 和 `"$(PROJECTDIR)\coro_gen"`？** RAD Studio MSBuild 中 `$(PROJECTDIR)` 末尾**不带**反斜杠，而部分旧环境可能自带。显式加 `\` 可避免目录被拼成 `01_config_readercoro_gen`，末尾加 `.` 则保证即便有尾斜杠也不会转义引号（`\"`）。
 
 #### 代码扫描逻辑、输出目录与搜索路径说明
 

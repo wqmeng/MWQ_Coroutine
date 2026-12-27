@@ -95,8 +95,9 @@ var
   LScript: string;
 begin
   LScript := IncludeTrailingPathDelimiter(StripTrailingSeps(ARepoRoot)) + 'tools\coro-prebuild.bat';
-  // Append "." after $(PROJECTDIR) because $(PROJECTDIR) ends with "\" which would escape the closing quote.
-  Result := Format('call "%s" "$(PROJECTDIR)." "$(PROJECTDIR)%s" --map-dir "$(PROJECTDIR)%s" --emit-line',
+  // Include "\" because $(PROJECTDIR) has no trailing backslash in RAD Studio MSBuild,
+  // and append "." so a trailing "\" never escapes the closing quote on older IDEs.
+  Result := Format('call "%s" "$(PROJECTDIR)\." "$(PROJECTDIR)\%s" --map-dir "$(PROJECTDIR)\%s" --emit-line',
     [LScript, CORO_DEFAULT_GEN_DIR, CORO_DEFAULT_GEN_DIR]);
 end;
 

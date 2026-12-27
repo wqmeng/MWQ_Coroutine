@@ -274,11 +274,11 @@ Installing the lightweight design-time package removes the need to type Pre-Buil
 
 | Action | Delphi (`.dproj` `Base` config) | Lazarus (`.lpi` compiler options) |
 |---|---|---|
-| **Enable** | Appends `call "<repo>\tools\coro-prebuild.bat" "$(PROJECTDIR)." "$(PROJECTDIR)coro_gen" --map-dir "$(PROJECTDIR)coro_gen" --emit-line` to `PreBuildEvent` (preserving existing user commands), sets `PreBuildEventCancelOnError=True`, adds `coro_gen` to `DCC_UnitSearchPath`, and marks the project modified. | Appends `"<repo>\tools\coro-prebuild.bat" . coro_gen --map-dir coro_gen --emit-line -dFPC` (`.sh` on POSIX) to `ExecuteBefore.Command` (preserving existing commands via `&&`), sets `CompileReasons := crAll`, adds `coro_gen` to `OtherUnitFiles`, and marks project/options modified. |
+| **Enable** | Appends `call "<repo>\tools\coro-prebuild.bat" "$(PROJECTDIR)\." "$(PROJECTDIR)\coro_gen" --map-dir "$(PROJECTDIR)\coro_gen" --emit-line` to `PreBuildEvent` (preserving existing user commands), sets `PreBuildEventCancelOnError=True`, adds `coro_gen` to `DCC_UnitSearchPath`, and marks the project modified. | Appends `"<repo>\tools\coro-prebuild.bat" . coro_gen --map-dir coro_gen --emit-line -dFPC` (`.sh` on POSIX) to `ExecuteBefore.Command` (preserving existing commands via `&&`), sets `CompileReasons := crAll`, adds `coro_gen` to `OtherUnitFiles`, and marks project/options modified. |
 | **Disable** | Removes only the `coro-prebuild` segment from `PreBuildEvent` (clears `PreBuildEventCancelOnError` only if empty) and removes `coro_gen` from `DCC_UnitSearchPath`. Existing user commands and paths stay intact. | Removes only the `coro-prebuild` segment from `ExecuteBefore.Command` and removes `coro_gen` from `OtherUnitFiles`. Existing user commands and paths stay intact. |
 | **Disk safety** | Never deletes already-generated `.pas` / `.map` files in `coro_gen/`. | Never deletes already-generated `.pas` / `.map` files in `coro_gen/`. |
 
-> **Why `$(PROJECTDIR).` on Delphi?** `$(PROJECTDIR)` ends with `\`. Appending `.` (`"$(PROJECTDIR)."`) avoids Windows command-line quote escaping (`\"`) when paths are passed to `MWQ.Coroutine.Compiler.exe`.
+> **Why `"$(PROJECTDIR)\."` and `"$(PROJECTDIR)\coro_gen"` on Delphi?** `$(PROJECTDIR)` has no trailing backslash in RAD Studio MSBuild, while older environments may include one. Including `\` prevents `01_config_readercoro_gen`, and appending `.` ensures a trailing `\` never escapes the closing quote (`\"`).
 
 #### Scanning Logic, Output Layout & Search Path
 
