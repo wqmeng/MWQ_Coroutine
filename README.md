@@ -83,6 +83,7 @@ out\comp\MWQ.Coroutine.Compiler.exe -i compiler\tests\sample_loop_finally.coro.p
 
 ## Documentation
 
-- [Implementation plan and verification log](docs/MWQ_COROUTINE_IMPLEMENTATION_PLAN.md)
+- [Coding guide & API specification (Human + AI)](docs/MWQ_COROUTINE_CODING_GUIDE.md)
 - [Source translator usage guide (M6)](docs/MWQ_COROUTINE_COMPILER_GUIDE.md)
+- [Implementation plan and verification log](docs/MWQ_COROUTINE_IMPLEMENTATION_PLAN.md)
 - [Project conventions](AGENTS.md)

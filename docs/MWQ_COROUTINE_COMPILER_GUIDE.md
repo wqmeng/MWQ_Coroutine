@@ -254,14 +254,55 @@ Or add directly inside `<PropertyGroup Condition="'$(Base)'!=''">` in your `.dpr
 
 Add `gen` to the project unit search path (`-U` / `-Fu`) and keep `*.coro.pas` out of the compiled project unit list. Existing generated `.pas` files in `gen` remain persistent and are reused automatically whenever their source `.coro.pas` templates have not changed.
 
-### 6.3 One-Click IDE Menu Toggle (Design-Time Packages)
+### 6.3 One-Click IDE Menu Toggle (Recommended — No Manual Commands)
 
-Instead of editing project options manually, install the lightweight design-time package for your IDE to get an **Enable / Disable MWQ Coroutine CodeGen** toggle (just like `Enable Skia`):
+Installing the lightweight design-time package removes the need to type Pre-Build commands or search paths by hand. It adds an **Enable / Disable MWQ Coroutine CodeGen** toggle directly to the IDE (just like `Enable Skia`).
 
-- **Delphi (Win32 & Win64 IDE):** Open and install `packages/delphi/MWQ.Coroutine.Design.dproj` (`Component -> Install Packages` or right-click `Install` on the matching Win32 or Win64 platform). Right-click any `.dproj` in Project Manager to toggle `PreBuildEvent`, `PreBuildEventCancelOnError`, and `coro_gen` in `DCC_UnitSearchPath`.
-  - Enabled command (Base configuration, preserving any existing user pre-build commands):
-    ```bat
-    call "<repo>\tools\coro-prebuild.bat" "$(PROJECTDIR)." "$(PROJECTDIR)coro_gen" --map-dir "$(PROJECTDIR)coro_gen" --emit-line
-    ```
-- **Lazarus:** Open `packages/lazarus/mwq_coroutine_design.lpk` and choose **Use -> Install** (rebuilds the IDE). Toggle via **Project -> Enable/Disable MWQ Coroutine CodeGen** or the **Project Inspector** popup menu to add/remove `ExecuteBefore` and `coro_gen` in `OtherUnitFiles`.
-- Disabling removes only the `coro-prebuild` entry and `coro_gen` search path entry; existing user commands and already-generated `.pas` files on disk are left untouched.
+#### Installation
+
+- **Delphi (Win32 & Win64 IDE):**
+  1. Open `packages/delphi/MWQ.Coroutine.Design.dproj`.
+  2. Select the target platform matching your **IDE bitness** (**Win32** for 32-bit RAD Studio IDE, **Win64** for 64-bit RAD Studio IDE).
+  3. Build and **Install** (`Project Manager -> Right-click -> Install`, or `Component -> Install Packages` pointing at `packages/delphi/bin/<Platform>/Release/MWQ.Coroutine.Design.bpl`).
+  4. Right-click any `.dproj` in **Project Manager** to toggle **Enable / Disable MWQ Coroutine CodeGen**, then press `Ctrl+S` to save the `.dproj`.
+- **Lazarus:**
+  1. Open `packages/lazarus/mwq_coroutine_design.lpk` (`Package -> Open Package File`).
+  2. Click **Use -> Install** and allow Lazarus to rebuild the IDE.
+  3. Toggle via **Project -> Enable/Disable MWQ Coroutine CodeGen** or the **Project Inspector** popup menu, then save the `.lpi`.
+
+#### What Happens Automatically on Enable vs Disable
+
+| Action | Delphi (`.dproj` `Base` config) | Lazarus (`.lpi` compiler options) |
+|---|---|---|
+| **Enable** | Appends `call "<repo>\tools\coro-prebuild.bat" "$(PROJECTDIR)." "$(PROJECTDIR)coro_gen" --map-dir "$(PROJECTDIR)coro_gen" --emit-line` to `PreBuildEvent` (preserving existing user commands), sets `PreBuildEventCancelOnError=True`, adds `coro_gen` to `DCC_UnitSearchPath`, and marks the project modified. | Appends `"<repo>\tools\coro-prebuild.bat" . coro_gen --map-dir coro_gen --emit-line -dFPC` (`.sh` on POSIX) to `ExecuteBefore.Command` (preserving existing commands via `&&`), sets `CompileReasons := crAll`, adds `coro_gen` to `OtherUnitFiles`, and marks project/options modified. |
+| **Disable** | Removes only the `coro-prebuild` segment from `PreBuildEvent` (clears `PreBuildEventCancelOnError` only if empty) and removes `coro_gen` from `DCC_UnitSearchPath`. Existing user commands and paths stay intact. | Removes only the `coro-prebuild` segment from `ExecuteBefore.Command` and removes `coro_gen` from `OtherUnitFiles`. Existing user commands and paths stay intact. |
+| **Disk safety** | Never deletes already-generated `.pas` / `.map` files in `coro_gen/`. | Never deletes already-generated `.pas` / `.map` files in `coro_gen/`. |
+
+> **Why `$(PROJECTDIR).` on Delphi?** `$(PROJECTDIR)` ends with `\`. Appending `.` (`"$(PROJECTDIR)."`) avoids Windows command-line quote escaping (`\"`) when paths are passed to `MWQ.Coroutine.Compiler.exe`.
+
+#### Scanning Logic, Output Layout & Search Path
+
+1. **Template Scanning (`--scan`):**
+   - Recursively walks the **project root directory and all subdirectories** (it does **not** walk upward into parent or sibling directories such as `..\templates`—see Section 6.4).
+   - Matches files ending in `.coro.pas` (case-insensitive).
+   - Automatically skips the output directory (`coro_gen/`), any `--map-dir`, and any file already starting with `// @generated-by MWQ.Coroutine.Compiler` (anti-re-expansion).
+   - Rejects duplicate `unit <Name>;` declarations inside the scan root with `CORO016`.
+   - If zero `.coro.pas` files exist under the project root, the build completes cleanly without creating an empty `coro_gen/` folder.
+2. **Generated Output Storage (`coro_gen/`):**
+   - Each template emits `<ProjectDir>\coro_gen\<UnitName>.pas` (using the unit name declared in `unit <Name>;`) and `<ProjectDir>\coro_gen\<UnitName>.map` (SourceMap).
+   - Output files use **UTF-8 with BOM + CRLF** and carry a 64-bit FNV-1a source/options fingerprint in `// @coro-opts:`.
+   - Unchanged templates are skipped in milliseconds (`0 generated, N up-to-date`) and preserve existing `.pas` files and timestamps so `.dcu`/`.ppu` caches remain valid.
+3. **Automatic Search Path Wiring:**
+   - **Enable** automatically appends `coro_gen` to `DCC_UnitSearchPath` (Delphi `Base` config) or `OtherUnitFiles` (Lazarus), deduplicating case-insensitively and ignoring leading `.\` or trailing slashes.
+   - Because `coro_gen` is on the search path, normal units simply write `uses MyWorkflow;` and invoke `Spawn<CoroutineName>(...)` with full IDE Code Insight—never add `*.coro.pas` to the compiled project unit list.
+   - **Disable** removes only the `coro_gen` entry while preserving every other search path in its original order.
+4. **Projects Whose Templates Live Outside the Project Root:**
+   - For multi-target demos or shared template trees (such as `demo/dsl/vcl/CoroDslVcl.dproj` referencing `demo/dsl/templates/`), either let the owning package expand into its own `gen/` and reference that folder as regular `.pas` source (recommended, Section 6.4), or edit the Pre-Build command paths explicitly in Project Options (Sections 6.1–6.2).
+
+### 6.4 Cross-Package Sharing & Ownership Rules
+
+Because `*.coro.pas` expands into ordinary Pascal units, treat templates under the same uniqueness and ownership model as `.pas` units in Delphi/FPC packages:
+
+1. **Global Unit-Name Uniqueness:** `--scan` enforces uniqueness inside one scan root (`CORO016`), and the compiler refuses to overwrite non-generated units (`CORO009`) or re-expand generated files (`CORO015`). Across packages, prefix template unit names by package/module (for example `MWQ.Order.Workflow.coro.pas` -> `unit MWQ.Order.Workflow;`) so two packages never emit colliding `<UnitName>.pas` files.
+2. **Single Ownership (Owner Expands Once):** Whichever package (`.dpk` / `.lpk`) or project owns a `.coro.pas` template enables Pre-Build and expands it into **its own** `coro_gen/` directory. Downstream consumers only reference the owner's persisted `coro_gen/` as regular `.pas` source—they must not scan or write into another package's templates/output directory (avoiding parallel-build write races and conflicting `-d` macro expansions).
+3. **App-Specific Defines Exception:** If a shared template genuinely must be expanded with different `-d` defines per app, pass the template directory explicitly and write outputs into each app's **private** `$(PROJECTDIR)coro_gen\` directory rather than sharing one writable `gen/` folder.

@@ -83,6 +83,7 @@ out\comp\MWQ.Coroutine.Compiler.exe -i compiler\tests\sample_loop_finally.coro.p
 
 ## 文档索引
 
-- [通用无栈协程库实施计划与验证记录](docs/MWQ_COROUTINE_IMPLEMENTATION_PLAN_CN.md)
+- [协程编写规范与 API 教学手册（人机双受众）](docs/MWQ_COROUTINE_CODING_GUIDE_CN.md)
 - [源码转换器使用指南（M6）](docs/MWQ_COROUTINE_COMPILER_GUIDE_CN.md)
+- [通用无栈协程库实施计划与验证记录](docs/MWQ_COROUTINE_IMPLEMENTATION_PLAN_CN.md)
 - [仓库开发约定](AGENTS_CN.md)

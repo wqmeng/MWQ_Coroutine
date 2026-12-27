@@ -254,14 +254,55 @@ call "E:\git\Delphi\MWQ_Coroutine\tools\coro-prebuild.bat" "$(PROJECTDIR)\src" "
 
 将持久输出目录 `gen` 加入工程单元搜索路径（`-U` / `-Fu`），同时不要将 `*.coro.pas` 加入工程编译单元列表。已展开的 `.pas` 会保存在 `gen` 目录中持久复用，仅在对应模板内容或条件编译参数变化时增量更新。
 
-### 6.3 IDE 一键启用/禁用菜单（设计期包）
+### 6.3 IDE 一键启用/禁用插件（推荐，免手动配置命令行）
 
-若不想手动填写构建前事件，可安装对应的轻量设计期包，在项目右键菜单里直接获得 **Enable / Disable MWQ Coroutine CodeGen** 开关（用法类似 `Enable Skia`）：
+安装对应的轻量设计期包后，无需再手工填写预构建命令与搜索路径，在 IDE 项目菜单中即可像 `Enable Skia` 一样一键 **Enable / Disable MWQ Coroutine CodeGen**。
 
-- **Delphi（同时支持 Win32 与 Win64 IDE）：** 打开 `packages/delphi/MWQ.Coroutine.Design.dproj`，选择与当前 IDE 位数一致的平台（Win32 或 Win64），右键 **Install**。安装后在 Project Manager 右键任意 `.dproj` 即可一键切换 `PreBuildEvent`、`PreBuildEventCancelOnError` 及 `DCC_UnitSearchPath` 中的 `coro_gen`。
-  - 启用时写入 Base 配置（保留用户原有构建前命令）：
-    ```bat
-    call "<repo>\tools\coro-prebuild.bat" "$(PROJECTDIR)." "$(PROJECTDIR)coro_gen" --map-dir "$(PROJECTDIR)coro_gen" --emit-line
-    ```
-- **Lazarus：** 打开 `packages/lazarus/mwq_coroutine_design.lpk`，点击 **Use -> Install**（重新编译 IDE 后生效）。可通过 **Project -> Enable/Disable MWQ Coroutine CodeGen** 或 **Project Inspector** 右键菜单一键增删 `ExecuteBefore` 与 `OtherUnitFiles` 中的 `coro_gen`。
-- 禁用时仅精确移除 `coro-prebuild` 命令片段与 `coro_gen` 搜索路径，不会修改用户其他命令，也不会删除磁盘上已生成的 `.pas` 文件。
+#### 安装步骤
+
+- **Delphi（同时支持 Win32 与 Win64 IDE）：**
+  1. 打开 `packages/delphi/MWQ.Coroutine.Design.dproj`。
+  2. 选择与**当前 IDE 位数一致**的平台（32 位 RAD Studio 选 **Win32**，64 位 IDE 选 **Win64**）。
+  3. 编译并安装（在 Project Manager 右键 **Install**，或在 `Component -> Install Packages` 中选择 `packages/delphi/bin/<Platform>/Release/MWQ.Coroutine.Design.bpl`）。
+  4. 在 **Project Manager** 中右键任意 `.dproj`，点击 **Enable / Disable MWQ Coroutine CodeGen**，然后按 `Ctrl+S` 保存 `.dproj`。
+- **Lazarus：**
+  1. 打开 `packages/lazarus/mwq_coroutine_design.lpk`（`Package -> Open Package File`）。
+  2. 点击 **Use -> Install** 并重新编译 IDE。
+  3. 通过 **Project -> Enable/Disable MWQ Coroutine CodeGen** 或 **Project Inspector** 右键菜单一键切换，然后保存 `.lpi`。
+
+#### 启用 / 禁用时的自动行为
+
+| 操作 | Delphi（`.dproj` `Base` 配置） | Lazarus（`.lpi` 编译选项） |
+|---|---|---|
+| **启用（Enable）** | 向 `PreBuildEvent` 追加 `call "<repo>\tools\coro-prebuild.bat" "$(PROJECTDIR)." "$(PROJECTDIR)coro_gen" --map-dir "$(PROJECTDIR)coro_gen" --emit-line`（保留原有命令），置 `PreBuildEventCancelOnError=True`，向 `DCC_UnitSearchPath` 加入 `coro_gen`，并标记项目已修改。 | 向 `ExecuteBefore.Command` 追加 `"<repo>\tools\coro-prebuild.bat" . coro_gen --map-dir coro_gen --emit-line -dFPC`（POSIX 下为 `.sh`，原有命令以 `&&` 保留），置 `CompileReasons := crAll`，向 `OtherUnitFiles` 加入 `coro_gen`，并标记项目与编译选项已修改。 |
+| **禁用（Disable）** | 仅精确移除 `PreBuildEvent` 中的 `coro-prebuild` 片段（仅在清空时复位 `PreBuildEventCancelOnError`），并从 `DCC_UnitSearchPath` 移除 `coro_gen`。用户其他命令与路径原样保留。 | 仅精确移除 `ExecuteBefore.Command` 中的 `coro-prebuild` 片段，并从 `OtherUnitFiles` 移除 `coro_gen`。用户其他命令与路径原样保留。 |
+| **磁盘文件安全** | 不删除 `coro_gen/` 中已生成的 `.pas` / `.map` 文件。 | 不删除 `coro_gen/` 中已生成的 `.pas` / `.map` 文件。 |
+
+> **为什么 Delphi 端写 `"$(PROJECTDIR)."`？** 因为 `$(PROJECTDIR)` 末尾自带反斜杠 `\`，直接写 `"$(PROJECTDIR)"` 在 Windows 命令行解析下会把末尾引号转义（`\"`）；加上 `.` 即可安全规避。
+
+#### 代码扫描逻辑、输出目录与搜索路径说明
+
+1. **代码扫描逻辑（`--scan`）：**
+   - 递归扫描**当前项目根目录及其所有子目录**（**不会**向上回溯上级目录或 `..\templates` 等兄弟目录，原因见 6.4 节）。
+   - 仅识别后缀为 `.coro.pas` 的模板文件（不区分大小写）。
+   - 自动跳过输出目录（`coro_gen/`）、`--map-dir` 目录，以及文件头已带 `// @generated-by MWQ.Coroutine.Compiler` 横幅的文件（防二次展开）。
+   - 若同一次扫描内出现两个声明同名 `unit <Name>;` 的模板，直接报 `CORO016` 中断构建。
+   - 若当前项目根目录下没有 `.coro.pas` 文件，预构建正常返回 `0`，不会创建空的 `coro_gen/` 目录。
+2. **生成文件存放目录（`coro_gen/`）：**
+   - 按模板内声明的单元名输出到 `<项目根目录>\coro_gen\<UnitName>.pas`，同步输出 SourceMap 到 `<项目根目录>\coro_gen\<UnitName>.map`。
+   - 产物固定为 **UTF-8 with BOM + CRLF**，顶部 `// @coro-opts:` 记录 64 位 FNV-1a 内容与编译参数哈希。
+   - 未变更的模板毫秒级跳过（`0 generated, N up-to-date`），保留既有 `.pas` 与时间戳，避免破坏 `.dcu`/`.ppu` 增量编译缓存。
+3. **自动维护 Search Path：**
+   - **Enable** 时自动将 `coro_gen` 加入 `DCC_UnitSearchPath`（Delphi `Base` 配置）或 `OtherUnitFiles`（Lazarus），内部按大小写不敏感与去除前导 `.\`/尾斜杠规则自动去重。
+   - 业务单元只需 `uses MyWorkflow;` 即可直接调用自动生成的 `Spawn<协程名>(...)` 并享有完整 IDE 代码补全；**不要**将 `*.coro.pas` 加入工程编译单元列表。
+   - **Disable** 时仅移除 `coro_gen` 项，其余路径保持原有顺序不变。
+4. **模板位于项目根目录之外的情况：**
+   - 对于多端共用模板的工程（如 `demo/dsl/vcl/CoroDslVcl.dproj` 引用同级 `demo/dsl/templates/`），推荐按 6.4 节由**模板所属包/目录自己展开到自身的 `gen/`**，下游工程只引用该 `gen/` 目录；或按 6.1–6.2 节在工程选项中显式指定源目录与输出目录。
+
+### 6.4 跨包/跨项目共享与所有权规范
+
+`*.coro.pas` 最终会展开为普通 Pascal 单元，跨包与跨项目共享时请与 Delphi/FPC 原生包单元保持一致的约束：
+
+1. **单元名全局唯一：** 单次 `--scan` 内编译器已强制拦截重名（`CORO016`），并禁止覆盖手写 `.pas`（`CORO009`）和二次展开生成文件（`CORO015`）。跨包时请按包/模块加前缀命名（例如 `MWQ.Order.Workflow.coro.pas` → `unit MWQ.Order.Workflow;`），避免不同包展开出同名 `<UnitName>.pas`。
+2. **单一所有权（谁拥有，谁展开）：** `.coro.pas` 归属哪个包（`.dpk` / `.lpk`）或项目，就只由**该包自己**启用 Pre-Build 展开到**自己的** `coro_gen/`。下游消费方只把该包持久化的 `coro_gen/` 当普通 `.pas` 加入搜索路径，不再扫描或写入其他包的模板与生成目录（避免并行构建写冲突和 `-d` 宏互相覆盖）。
+3. **按应用宏分别展开的例外：** 仅当同一份模板必须按不同 App 的 `-d` 宏分别展开时，才显式指定源目录，且每个 App **必须输出到各自私有的 `$(PROJECTDIR)coro_gen\`**，禁止多个工程共写同一个 `gen/` 目录。
