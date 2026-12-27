@@ -253,3 +253,15 @@ Or add directly inside `<PropertyGroup Condition="'$(Base)'!=''">` in your `.dpr
 ```
 
 Add `gen` to the project unit search path (`-U` / `-Fu`) and keep `*.coro.pas` out of the compiled project unit list. Existing generated `.pas` files in `gen` remain persistent and are reused automatically whenever their source `.coro.pas` templates have not changed.
+
+### 6.3 One-Click IDE Menu Toggle (Design-Time Packages)
+
+Instead of editing project options manually, install the lightweight design-time package for your IDE to get an **Enable / Disable MWQ Coroutine CodeGen** toggle (just like `Enable Skia`):
+
+- **Delphi (Win32 & Win64 IDE):** Open and install `packages/delphi/MWQ.Coroutine.Design.dproj` (`Component -> Install Packages` or right-click `Install` on the matching Win32 or Win64 platform). Right-click any `.dproj` in Project Manager to toggle `PreBuildEvent`, `PreBuildEventCancelOnError`, and `coro_gen` in `DCC_UnitSearchPath`.
+  - Enabled command (Base configuration, preserving any existing user pre-build commands):
+    ```bat
+    call "<repo>\tools\coro-prebuild.bat" "$(PROJECTDIR)." "$(PROJECTDIR)coro_gen" --map-dir "$(PROJECTDIR)coro_gen" --emit-line
+    ```
+- **Lazarus:** Open `packages/lazarus/mwq_coroutine_design.lpk` and choose **Use -> Install** (rebuilds the IDE). Toggle via **Project -> Enable/Disable MWQ Coroutine CodeGen** or the **Project Inspector** popup menu to add/remove `ExecuteBefore` and `coro_gen` in `OtherUnitFiles`.
+- Disabling removes only the `coro-prebuild` entry and `coro_gen` search path entry; existing user commands and already-generated `.pas` files on disk are left untouched.

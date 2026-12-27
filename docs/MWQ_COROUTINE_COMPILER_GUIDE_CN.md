@@ -253,3 +253,15 @@ call "E:\git\Delphi\MWQ_Coroutine\tools\coro-prebuild.bat" "$(PROJECTDIR)\src" "
 ```
 
 将持久输出目录 `gen` 加入工程单元搜索路径（`-U` / `-Fu`），同时不要将 `*.coro.pas` 加入工程编译单元列表。已展开的 `.pas` 会保存在 `gen` 目录中持久复用，仅在对应模板内容或条件编译参数变化时增量更新。
+
+### 6.3 IDE 一键启用/禁用菜单（设计期包）
+
+若不想手动填写构建前事件，可安装对应的轻量设计期包，在项目右键菜单里直接获得 **Enable / Disable MWQ Coroutine CodeGen** 开关（用法类似 `Enable Skia`）：
+
+- **Delphi（同时支持 Win32 与 Win64 IDE）：** 打开 `packages/delphi/MWQ.Coroutine.Design.dproj`，选择与当前 IDE 位数一致的平台（Win32 或 Win64），右键 **Install**。安装后在 Project Manager 右键任意 `.dproj` 即可一键切换 `PreBuildEvent`、`PreBuildEventCancelOnError` 及 `DCC_UnitSearchPath` 中的 `coro_gen`。
+  - 启用时写入 Base 配置（保留用户原有构建前命令）：
+    ```bat
+    call "<repo>\tools\coro-prebuild.bat" "$(PROJECTDIR)." "$(PROJECTDIR)coro_gen" --map-dir "$(PROJECTDIR)coro_gen" --emit-line
+    ```
+- **Lazarus：** 打开 `packages/lazarus/mwq_coroutine_design.lpk`，点击 **Use -> Install**（重新编译 IDE 后生效）。可通过 **Project -> Enable/Disable MWQ Coroutine CodeGen** 或 **Project Inspector** 右键菜单一键增删 `ExecuteBefore` 与 `OtherUnitFiles` 中的 `coro_gen`。
+- 禁用时仅精确移除 `coro-prebuild` 命令片段与 `coro_gen` 搜索路径，不会修改用户其他命令，也不会删除磁盘上已生成的 `.pas` 文件。

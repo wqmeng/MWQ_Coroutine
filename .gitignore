@@ -38,5 +38,10 @@ build/
 dist/
 compiler/bin/
 compiler/lib/
+packages/delphi/bin/
+packages/delphi/lib/
+packages/delphi/*.res
+packages/lazarus/lib/
+packages/lazarus/backup/
 demo/dsl/lazarus/lib/
 demo/dsl/lazarus/backup/

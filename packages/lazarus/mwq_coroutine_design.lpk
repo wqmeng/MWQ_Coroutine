@@ -1,0 +1,53 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<CONFIG>
+  <Package Version="5">
+    <PathDelim Value="\"/>
+    <Name Value="mwq_coroutine_design"/>
+    <Type Value="DesignTime"/>
+    <Author Value="MWQ_Coroutine"/>
+    <CompilerOptions>
+      <Version Value="11"/>
+      <PathDelim Value="\"/>
+      <SearchPaths>
+        <OtherUnitFiles Value="..\common"/>
+        <UnitOutputDirectory Value="lib\$(TargetCPU)-$(TargetOS)"/>
+      </SearchPaths>
+      <Parsing>
+        <SyntaxOptions>
+          <SyntaxMode Value="Delphi"/>
+        </SyntaxOptions>
+      </Parsing>
+    </CompilerOptions>
+    <Description Value="MWQ Coroutine IDE Pre-Build CodeGen Toggle (Enable/Disable ExecuteBefore and coro_gen unit search path)"/>
+    <Version Major="1" Release="0"/>
+    <Files>
+      <Item>
+        <Filename Value="..\common\MWQ.Coroutine.DesignConfig.pas"/>
+        <UnitName Value="MWQ.Coroutine.DesignConfig"/>
+      </Item>
+      <Item>
+        <Filename Value="MWQ.Coroutine.Design.Laz.pas"/>
+        <HasRegisterProc Value="True"/>
+        <UnitName Value="MWQ.Coroutine.Design.Laz"/>
+      </Item>
+    </Files>
+    <RequiredPkgs>
+      <Item>
+        <PackageName Value="IDEIntf"/>
+      </Item>
+      <Item>
+        <PackageName Value="BuildIntf"/>
+      </Item>
+      <Item>
+        <PackageName Value="FCL"/>
+      </Item>
+    </RequiredPkgs>
+    <UsageOptions>
+      <UnitPath Value="$(PkgOutDir)"/>
+    </UsageOptions>
+    <PublishOptions>
+      <Version Value="2"/>
+      <UseFileFilters Value="True"/>
+    </PublishOptions>
+  </Package>
+</CONFIG>
