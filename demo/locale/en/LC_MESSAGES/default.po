@@ -88,6 +88,12 @@ msgstr "JSON (Zero-Alloc UTF-8 Pointer)"
 msgid "JSON (Neslib.Json)"
 msgstr "JSON (Neslib.Json)"
 
+msgid "JSON (JsonDataObjects DOM)"
+msgstr "JSON (JsonDataObjects DOM)"
+
+msgid "JSON (JsonDataObjects SAX)"
+msgstr "JSON (JsonDataObjects SAX)"
+
 msgid "SVG (Generate, Save & Load)"
 msgstr "SVG (Generate, Save & Load)"
 

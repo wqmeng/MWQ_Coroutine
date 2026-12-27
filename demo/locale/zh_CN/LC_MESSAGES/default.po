@@ -88,6 +88,12 @@ msgstr "JSON（零分配 UTF-8 指针）"
 msgid "JSON (Neslib.Json)"
 msgstr "JSON（Neslib.Json）"
 
+msgid "JSON (JsonDataObjects DOM)"
+msgstr "JSON（JsonDataObjects DOM）"
+
+msgid "JSON (JsonDataObjects SAX)"
+msgstr "JSON（JsonDataObjects 非 DOM 回调）"
+
 msgid "SVG (Generate, Save & Load)"
 msgstr "SVG（生成、读写与显示）"
 

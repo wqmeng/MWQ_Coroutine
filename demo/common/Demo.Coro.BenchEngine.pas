@@ -32,6 +32,9 @@ procedure ShutdownDemoWorkers;
 implementation
 
 uses
+  {$IFDEF USE_JDO}
+  JsonDataObjects,
+  {$ENDIF}
   SysUtils,
   Classes,
   SyncObjs,
@@ -254,6 +257,10 @@ begin
     dsJsonFast: Result := 128 * AScale;
     {$IFDEF USE_NESLIB_JSON}
     dsJsonNeslib: Result := 128 * AScale;
+    {$ENDIF}
+    {$IFDEF USE_JDO}
+    dsJsonJdo: Result := 128 * AScale;
+    dsJsonJdoSax: Result := 128 * AScale;
     {$ENDIF}
     dsSvg: Result := 80 * AScale;
     dsZlib: Result := 64 * AScale;
@@ -555,6 +562,205 @@ begin
     LParsed := TJsonDocument.Parse(LText);
     if LParsed.Root.Values['id'].ToInteger(-1) <> LExpectedId then
       raise Exception.Create('Neslib JSON id mismatch');
+  end;
+end;
+{$ENDIF}
+
+{$IFDEF USE_JDO}
+type
+  TJdoIdSaxParser = class(TJsonAbstractParser)
+  private
+    FId: Integer;
+  protected
+    function CreateRootObject: TJsonAbstractParser.PObjectData; override;
+    function CreateRootArray: TJsonAbstractParser.PArrayData; override;
+    function CreateRootPrimitive: TJsonAbstractParser.PItemData; override;
+    procedure Cleanup; override;
+    procedure ClearRootObject(Data: TJsonAbstractParser.PObjectData); override;
+    procedure ClearRootArray(Data: TJsonAbstractParser.PArrayData); override;
+    procedure ClearRootPrimitive(Data: TJsonAbstractParser.PItemData); override;
+    function AddObjectProperty(Data: TJsonAbstractParser.PObjectData;
+      var PropName: string): TJsonAbstractParser.PObjectData; override;
+    function AddArrayProperty(Data: TJsonAbstractParser.PObjectData;
+      var PropName: string): TJsonAbstractParser.PArrayData; override;
+    function AddProperty(Data: TJsonAbstractParser.PObjectData;
+      var PropName: string): TJsonAbstractParser.PItemData; override;
+    function AddObjectElement(Data: TJsonAbstractParser.PArrayData): TJsonAbstractParser.PObjectData; override;
+    function AddArrayElement(Data: TJsonAbstractParser.PArrayData): TJsonAbstractParser.PArrayData; override;
+    function AddElement(Data: TJsonAbstractParser.PArrayData): TJsonAbstractParser.PItemData; override;
+    procedure SetNullValue(Data: TJsonAbstractParser.PItemData); override;
+    procedure SetStrValue(Data: TJsonAbstractParser.PItemData; var Value: string); override;
+    procedure SetIntValue(Data: TJsonAbstractParser.PItemData; const Value: Integer); override;
+    procedure SetLongValue(Data: TJsonAbstractParser.PItemData; const Value: Int64); override;
+    procedure SetULongValue(Data: TJsonAbstractParser.PItemData; const Value: UInt64); override;
+    procedure SetFloatValue(Data: TJsonAbstractParser.PItemData; const Value: Double); override;
+    procedure SetBoolValue(Data: TJsonAbstractParser.PItemData; const Value: Boolean); override;
+  public
+    property ParsedId: Integer read FId;
+  end;
+
+function TJdoIdSaxParser.CreateRootObject: TJsonAbstractParser.PObjectData;
+begin
+  FId := -1;
+  Result := TJsonAbstractParser.PObjectData(1);
+end;
+
+function TJdoIdSaxParser.CreateRootArray: TJsonAbstractParser.PArrayData;
+begin
+  Result := nil;
+end;
+
+function TJdoIdSaxParser.CreateRootPrimitive: TJsonAbstractParser.PItemData;
+begin
+  Result := nil;
+end;
+
+procedure TJdoIdSaxParser.Cleanup;
+begin
+  FId := -1;
+end;
+
+procedure TJdoIdSaxParser.ClearRootObject(Data: TJsonAbstractParser.PObjectData);
+begin
+  FId := -1;
+end;
+
+procedure TJdoIdSaxParser.ClearRootArray(Data: TJsonAbstractParser.PArrayData);
+begin
+end;
+
+procedure TJdoIdSaxParser.ClearRootPrimitive(Data: TJsonAbstractParser.PItemData);
+begin
+end;
+
+function TJdoIdSaxParser.AddObjectProperty(Data: TJsonAbstractParser.PObjectData;
+  var PropName: string): TJsonAbstractParser.PObjectData;
+begin
+  Result := nil;
+end;
+
+function TJdoIdSaxParser.AddArrayProperty(Data: TJsonAbstractParser.PObjectData;
+  var PropName: string): TJsonAbstractParser.PArrayData;
+begin
+  Result := nil;
+end;
+
+function TJdoIdSaxParser.AddProperty(Data: TJsonAbstractParser.PObjectData;
+  var PropName: string): TJsonAbstractParser.PItemData;
+begin
+  if PropName = 'id' then
+    Result := TJsonAbstractParser.PItemData(1)
+  else
+    Result := nil;
+end;
+
+function TJdoIdSaxParser.AddObjectElement(Data: TJsonAbstractParser.PArrayData): TJsonAbstractParser.PObjectData;
+begin
+  Result := nil;
+end;
+
+function TJdoIdSaxParser.AddArrayElement(Data: TJsonAbstractParser.PArrayData): TJsonAbstractParser.PArrayData;
+begin
+  Result := nil;
+end;
+
+function TJdoIdSaxParser.AddElement(Data: TJsonAbstractParser.PArrayData): TJsonAbstractParser.PItemData;
+begin
+  Result := nil;
+end;
+
+procedure TJdoIdSaxParser.SetNullValue(Data: TJsonAbstractParser.PItemData);
+begin
+end;
+
+procedure TJdoIdSaxParser.SetStrValue(Data: TJsonAbstractParser.PItemData; var Value: string);
+begin
+end;
+
+procedure TJdoIdSaxParser.SetIntValue(Data: TJsonAbstractParser.PItemData; const Value: Integer);
+begin
+  if Data = TJsonAbstractParser.PItemData(1) then
+    FId := Value;
+end;
+
+procedure TJdoIdSaxParser.SetLongValue(Data: TJsonAbstractParser.PItemData; const Value: Int64);
+begin
+  if Data = TJsonAbstractParser.PItemData(1) then
+    FId := Integer(Value);
+end;
+
+procedure TJdoIdSaxParser.SetULongValue(Data: TJsonAbstractParser.PItemData; const Value: UInt64);
+begin
+  if Data = TJsonAbstractParser.PItemData(1) then
+    FId := Integer(Value);
+end;
+
+procedure TJdoIdSaxParser.SetFloatValue(Data: TJsonAbstractParser.PItemData; const Value: Double);
+begin
+end;
+
+procedure TJdoIdSaxParser.SetBoolValue(Data: TJsonAbstractParser.PItemData; const Value: Boolean);
+begin
+end;
+
+procedure ExecuteJsonJdoUnit(AUnit: PWorkUnit);
+const
+  LOOP_COUNT = 48;
+var
+  LDoc, LParsed: JsonDataObjects.TJsonObject;
+  LText: string;
+  J, LExpectedId: Integer;
+begin
+  for J := 1 to LOOP_COUNT do
+  begin
+    LExpectedId := AUnit^.Index + J;
+    LDoc := JsonDataObjects.TJsonObject.Create;
+    try
+      LDoc.I['id'] := LExpectedId;
+      LDoc.S['symbol'] := 'AAPL';
+      LDoc.F['price'] := 192.45 + AUnit^.Index * 0.01;
+      LDoc.B['ok'] := True;
+      LText := LDoc.ToJSON(True);
+    finally
+      LDoc.Free;
+    end;
+    LParsed := JsonDataObjects.TJsonObject.Parse(LText) as JsonDataObjects.TJsonObject;
+    try
+      if (LParsed = nil) or (LParsed.I['id'] <> LExpectedId) then
+        raise Exception.Create('JsonDataObjects DOM id mismatch');
+    finally
+      LParsed.Free;
+    end;
+  end;
+end;
+
+procedure ExecuteJsonJdoSaxUnit(AUnit: PWorkUnit);
+const
+  LOOP_COUNT = 48;
+var
+  LBuf: array[0..255] of AnsiChar;
+  LParser: TJdoIdSaxParser;
+  LPos, J, LExpectedId: Integer;
+  LCents: Cardinal;
+begin
+  LParser := TJdoIdSaxParser.Create;
+  try
+    for J := 1 to LOOP_COUNT do
+    begin
+      LExpectedId := AUnit^.Index + J;
+      LCents := Cardinal(19245 + AUnit^.Index);
+      LPos := 0;
+      AppendAsciiLit(LBuf, LPos, '{"id":');
+      AppendUIntAscii(LBuf, LPos, Cardinal(LExpectedId));
+      AppendAsciiLit(LBuf, LPos, ',"symbol":"AAPL","price":');
+      AppendCentsAscii(LBuf, LPos, LCents);
+      AppendAsciiLit(LBuf, LPos, ',"ok":true}');
+      LParser.ParseUtf8(@LBuf[0], LPos);
+      if LParser.ParsedId <> LExpectedId then
+        raise Exception.Create('JsonDataObjects SAX id mismatch');
+    end;
+  finally
+    LParser.Free;
   end;
 end;
 {$ENDIF}
@@ -2201,6 +2407,10 @@ begin
       dsJsonFast: ExecuteJsonFastUnit(AUnit);
       {$IFDEF USE_NESLIB_JSON}
       dsJsonNeslib: ExecuteJsonNeslibUnit(AUnit);
+      {$ENDIF}
+      {$IFDEF USE_JDO}
+      dsJsonJdo: ExecuteJsonJdoUnit(AUnit);
+      dsJsonJdoSax: ExecuteJsonJdoSaxUnit(AUnit);
       {$ENDIF}
       dsSvg: ExecuteSvgUnit(AUnit);
       dsZlib: ExecuteZlibUnit(AUnit);

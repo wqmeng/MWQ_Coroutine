@@ -19,6 +19,10 @@ type
     {$IFDEF USE_NESLIB_JSON}
     dsJsonNeslib,
     {$ENDIF}
+    {$IFDEF USE_JDO}
+    dsJsonJdo,
+    dsJsonJdoSax,
+    {$ENDIF}
     dsSvg,
     dsZlib,
     dsCrypto,
@@ -110,6 +114,10 @@ begin
     dsJsonFast: Result := 'JSON (Zero-Alloc UTF-8 Pointer)';
     {$IFDEF USE_NESLIB_JSON}
     dsJsonNeslib: Result := 'JSON (Neslib.Json)';
+    {$ENDIF}
+    {$IFDEF USE_JDO}
+    dsJsonJdo: Result := 'JSON (JsonDataObjects DOM)';
+    dsJsonJdoSax: Result := 'JSON (JsonDataObjects SAX)';
     {$ENDIF}
     dsSvg: Result := 'SVG (Generate, Save & Load)';
     dsZlib: Result := 'Compression (ZLib Round-Trip)';
