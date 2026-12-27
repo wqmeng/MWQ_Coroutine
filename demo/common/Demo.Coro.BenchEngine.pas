@@ -1338,8 +1338,8 @@ begin
         repeat
           LPollStart := NowMsDouble;
           LSched.Poll(64, 8);
-          if Assigned(AOnPump) then
-            AOnPump(AUserData);
+//          if Assigned(AOnPump) then
+//            AOnPump(AUserData);
           LPollDt := NowMsDouble - LPollStart;
           if LPollDt > Result.MaxUiStallMs then
             Result.MaxUiStallMs := LPollDt;
@@ -1540,8 +1540,8 @@ begin
         repeat
           LPollStart := NowMsDouble;
           LSched.Poll(64, 8);
-          if Assigned(AOnPump) then
-            AOnPump(AUserData);
+//          if Assigned(AOnPump) then
+//            AOnPump(AUserData);
           LPollDt := NowMsDouble - LPollStart;
           if LPollDt > Result.MaxUiStallMs then
             Result.MaxUiStallMs := LPollDt;
@@ -1726,6 +1726,7 @@ var
   LMsg: AnsiString;
   LGot: Integer;
   LStartMs, LPollStart, LPollDt: Double;
+  LSavedLogEnabled: Boolean;
   procedure ConnectSlot(ASlot: PCsClientSlot);
   begin
     LBridge.Client.Connect('127.0.0.1', LPort,
@@ -1759,15 +1760,19 @@ begin
   Result.SvgPreviewXml := '';
   Result.ErrorMessage := '';
 
+  LSavedLogEnabled := CrossSocketLogEnabled;
   LSched := TCoroScheduler.Create;
   LEndpoint := TCoroPostEndpoint.Create(LSched);
   LDoneEv := SyncObjs.TEvent.Create(nil, False, False, '');
   LListenEv := SyncObjs.TEvent.Create(nil, True, False, '');
-  LBridge := TCsBenchBridge.Create(LEndpoint, LDoneEv, LCount, ECHO_COUNT);
+  LBridge := nil;
   LPort := 0;
   LListenOk := False;
   try
-    LBridge.Server.Listen('127.0.0.1', 0,
+    try
+      CrossSocketLogEnabled := False;
+      LBridge := TCsBenchBridge.Create(LEndpoint, LDoneEv, LCount, ECHO_COUNT);
+      LBridge.Server.Listen('127.0.0.1', 0,
       procedure(const AListen: ICrossListen; const ASuccess: Boolean)
       begin
         LListenOk := ASuccess;
@@ -1838,8 +1843,8 @@ begin
         repeat
           LPollStart := NowMsDouble;
           LSched.Poll(64, 8);
-          if Assigned(AOnPump) then
-            AOnPump(AUserData);
+//          if Assigned(AOnPump) then
+//            AOnPump(AUserData);
           LPollDt := NowMsDouble - LPollStart;
           if LPollDt > Result.MaxUiStallMs then
             Result.MaxUiStallMs := LPollDt;
@@ -1869,19 +1874,22 @@ begin
     end;
     if Result.ElapsedMs > 0.001 then
       Result.OpsPerSec := (Result.Operations / Result.ElapsedMs) * 1000.0;
-  except
-    on E: Exception do
-    begin
-      Result.Success := False;
-      Result.ErrorMessage := E.ClassName + ': ' + E.Message;
+    except
+      on E: Exception do
+      begin
+        Result.Success := False;
+        Result.ErrorMessage := E.ClassName + ': ' + E.Message;
+      end;
     end;
+  finally
+    LBridge.Free;
+    CrossSocketLogEnabled := LSavedLogEnabled;
+    LListenEv.Free;
+    LDoneEv.Free;
+    LEndpoint.Detach;
+    LEndpoint.Release;
+    LSched.Free;
   end;
-  LBridge.Free;
-  LListenEv.Free;
-  LDoneEv.Free;
-  LEndpoint.Detach;
-  LEndpoint.Release;
-  LSched.Free;
 end;
 {$ENDIF}
 
@@ -2022,8 +2030,8 @@ begin
         repeat
           LPollStart := NowMsDouble;
           LSched.Poll(64, 8);
-          if Assigned(AOnPump) then
-            AOnPump(AUserData);
+//          if Assigned(AOnPump) then
+//            AOnPump(AUserData);
           LPollDt := NowMsDouble - LPollStart;
           if LPollDt > Result.MaxUiStallMs then
             Result.MaxUiStallMs := LPollDt;
@@ -2592,8 +2600,8 @@ begin
         repeat
           LPollStart := NowMsDouble;
           LSched.Poll(64, 8);
-          if Assigned(AOnPump) then
-            AOnPump(AUserData);
+//          if Assigned(AOnPump) then
+//            AOnPump(AUserData);
           LPollDt := NowMsDouble - LPollStart;
           if LPollDt > Result.MaxUiStallMs then
             Result.MaxUiStallMs := LPollDt;
