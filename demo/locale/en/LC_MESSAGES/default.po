@@ -135,3 +135,6 @@ msgstr "Ticks: %d | Max Stall Trad: %.1f ms | Coro: %.1f ms"
 
 msgid "Completed %d scenarios. Failed: %d."
 msgstr "Completed %d scenarios. Failed: %d."
+
+msgid "Select at least one mode."
+msgstr "Select at least one mode."

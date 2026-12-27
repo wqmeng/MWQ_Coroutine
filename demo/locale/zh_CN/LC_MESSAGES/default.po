@@ -135,3 +135,6 @@ msgstr "心跳：%d | 最大卡顿 传统：%.1f ms | 协程：%.1f ms"
 
 msgid "Completed %d scenarios. Failed: %d."
 msgstr "已完成 %d 个场景，失败：%d。"
+
+msgid "Select at least one mode."
+msgstr "请至少选择一种运行模式。"

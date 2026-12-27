@@ -37,6 +37,8 @@ type
     FpnlTop: TLayout;
     FbtnRunAll: TButton;
     FbtnRunSel: TButton;
+    FchkRunTrad: TCheckBox;
+    FchkRunCoro: TCheckBox;
     FlblLang: TLabel;
     FcmbLang: TComboBox;
     FlblStatus: TLabel;
@@ -65,6 +67,7 @@ type
     procedure BuildUi;
     procedure ApplyTranslations;
     procedure PopulateGrid;
+    function RunSelectedModes(AScenario: TDemoScenarioId): TDemoScenarioPair;
     procedure RunScenarioIndex(AIndex: Integer);
     procedure RunAllScenarios;
     procedure HandleRunAllClick(Sender: TObject);
@@ -241,25 +244,35 @@ begin
   FpnlTop := TLayout.Create(Self);
   FpnlTop.Parent := Self;
   FpnlTop.Align := TAlignLayout.Top;
-  FpnlTop.Height := 48;
+  FpnlTop.Height := 76;
 
   FbtnRunAll := TButton.Create(Self);
   FbtnRunAll.Parent := FpnlTop;
-  FbtnRunAll.SetBounds(10, 10, 210, 28);
+  FbtnRunAll.SetBounds(10, 8, 210, 28);
   FbtnRunAll.OnClick := HandleRunAllClick;
 
   FbtnRunSel := TButton.Create(Self);
   FbtnRunSel.Parent := FpnlTop;
-  FbtnRunSel.SetBounds(228, 10, 120, 28);
+  FbtnRunSel.SetBounds(228, 8, 120, 28);
   FbtnRunSel.OnClick := HandleRunSelClick;
+
+  FchkRunTrad := TCheckBox.Create(Self);
+  FchkRunTrad.Parent := FpnlTop;
+  FchkRunTrad.SetBounds(362, 12, 92, 20);
+  FchkRunTrad.IsChecked := True;
+
+  FchkRunCoro := TCheckBox.Create(Self);
+  FchkRunCoro.Parent := FpnlTop;
+  FchkRunCoro.SetBounds(460, 12, 92, 20);
+  FchkRunCoro.IsChecked := True;
 
   FlblLang := TLabel.Create(Self);
   FlblLang.Parent := FpnlTop;
-  FlblLang.SetBounds(362, 14, 60, 20);
+  FlblLang.SetBounds(564, 14, 60, 20);
 
   FcmbLang := TComboBox.Create(Self);
   FcmbLang.Parent := FpnlTop;
-  FcmbLang.SetBounds(424, 12, 100, 24);
+  FcmbLang.SetBounds(626, 10, 100, 24);
   FcmbLang.Items.Add('zh_CN');
   FcmbLang.Items.Add('en');
   if SameText(GetDemoLocale, 'en') then
@@ -270,11 +283,11 @@ begin
 
   FlblStatus := TLabel.Create(Self);
   FlblStatus.Parent := FpnlTop;
-  FlblStatus.SetBounds(540, 14, 220, 20);
+  FlblStatus.SetBounds(12, 46, 360, 20);
 
   FlblHeartbeat := TLabel.Create(Self);
   FlblHeartbeat.Parent := FpnlTop;
-  FlblHeartbeat.SetBounds(770, 14, 480, 20);
+  FlblHeartbeat.SetBounds(384, 46, 620, 20);
 
   FGrid := TStringGrid.Create(Self);
   FGrid.Parent := Self;
@@ -323,6 +336,8 @@ begin
   Caption := _('MWQ_Coroutine Stress & Comparison Demo') + ' [Phase 2 DSL - FMX]';
   FbtnRunAll.Text := _('Run All (Traditional vs Coroutine)');
   FbtnRunSel.Text := _('Run Selected');
+  FchkRunTrad.Text := _('Traditional');
+  FchkRunCoro.Text := _('Coroutine');
   FlblLang.Text := _('Language');
   FlblStatus.Text := _('Ready.');
   FlblSvgTitle.Text := _('SVG Preview');
@@ -356,55 +371,97 @@ end;
 procedure TfrmCoroDslFmx.PopulateGrid;
 var
   I: Integer;
+  LHasTrad, LHasCoro, LOk: Boolean;
 begin
   FGrid.RowCount := Length(FPairs);
   for I := 0 to Length(FPairs) - 1 do
   begin
     FGrid.Cells[0, I] := _(ScenarioTitleKey(FPairs[I].Scenario));
-    if FPairs[I].Traditional.Operations > 0 then
+    LHasTrad := FPairs[I].Traditional.Operations > 0;
+    LHasCoro := FPairs[I].Coroutine.Operations > 0;
+    if LHasTrad then
+      FGrid.Cells[1, I] := Format('%.2f', [FPairs[I].Traditional.ElapsedMs])
+    else
+      FGrid.Cells[1, I] := '-';
+    if LHasCoro then
+      FGrid.Cells[2, I] := Format('%.2f', [FPairs[I].Coroutine.ElapsedMs])
+    else
+      FGrid.Cells[2, I] := '-';
+    if FPairs[I].HasBoth then
+      FGrid.Cells[3, I] := Format('%.2fx', [ComputeSpeedup(FPairs[I])])
+    else
+      FGrid.Cells[3, I] := '-';
+    if LHasTrad then
+      FGrid.Cells[4, I] := Format('%.1f', [FPairs[I].Traditional.MaxUiStallMs])
+    else
+      FGrid.Cells[4, I] := '-';
+    if LHasCoro then
+      FGrid.Cells[5, I] := Format('%.1f', [FPairs[I].Coroutine.MaxUiStallMs])
+    else
+      FGrid.Cells[5, I] := '-';
+    if LHasTrad or LHasCoro then
     begin
-      FGrid.Cells[1, I] := Format('%.2f', [FPairs[I].Traditional.ElapsedMs]);
-      FGrid.Cells[2, I] := Format('%.2f', [FPairs[I].Coroutine.ElapsedMs]);
-      FGrid.Cells[3, I] := Format('%.2fx', [ComputeSpeedup(FPairs[I])]);
-      FGrid.Cells[4, I] := Format('%.1f', [FPairs[I].Traditional.MaxUiStallMs]);
-      FGrid.Cells[5, I] := Format('%.1f', [FPairs[I].Coroutine.MaxUiStallMs]);
-      if FPairs[I].HasBoth then
+      LOk := ((not LHasTrad) or FPairs[I].Traditional.Success) and
+        ((not LHasCoro) or FPairs[I].Coroutine.Success);
+      if LOk then
         FGrid.Cells[6, I] := _('PASS')
       else
         FGrid.Cells[6, I] := _('FAIL');
     end
     else
-    begin
-      FGrid.Cells[1, I] := '-';
-      FGrid.Cells[2, I] := '-';
-      FGrid.Cells[3, I] := '-';
-      FGrid.Cells[4, I] := '-';
-      FGrid.Cells[5, I] := '-';
       FGrid.Cells[6, I] := '-';
-    end;
   end;
 end;
 
+function TfrmCoroDslFmx.RunSelectedModes(AScenario: TDemoScenarioId): TDemoScenarioPair;
+begin
+  Result := Default(TDemoScenarioPair);
+  Result.Scenario := AScenario;
+  if FchkRunTrad.IsChecked then
+    Result.Traditional := RunDslScenario(AScenario, dmTraditional, FConfig, DslFmxUiPump, Self);
+  if FchkRunCoro.IsChecked then
+    Result.Coroutine := RunDslScenario(AScenario, dmCoroutine, FConfig, DslFmxUiPump, Self);
+  Result.HasBoth := FchkRunTrad.IsChecked and FchkRunCoro.IsChecked and
+    Result.Traditional.Success and Result.Coroutine.Success;
+end;
+
 procedure TfrmCoroDslFmx.RunScenarioIndex(AIndex: Integer);
+var
+  LXml: string;
 begin
   if (AIndex < 0) or (AIndex >= Length(FPairs)) or FRunning then
     Exit;
+  if (not FchkRunTrad.IsChecked) and (not FchkRunCoro.IsChecked) then
+  begin
+    FlblStatus.Text := _('Select at least one mode.');
+    Exit;
+  end;
   FRunning := True;
   FbtnRunAll.Enabled := False;
   FbtnRunSel.Enabled := False;
+  FchkRunTrad.Enabled := False;
+  FchkRunCoro.Enabled := False;
   FlblStatus.Text := _('Running benchmarks...');
   Application.ProcessMessages;
   try
-    FPairs[AIndex] := RunDslPair(FPairs[AIndex].Scenario, FConfig, DslFmxUiPump, Self);
+    FPairs[AIndex] := RunSelectedModes(FPairs[AIndex].Scenario);
     UpdateMaxStalls(FPairs[AIndex]);
-    if (FPairs[AIndex].Scenario = dsSvg) and (FPairs[AIndex].Coroutine.SvgPreviewXml <> '') then
-      FSvgView.Svg.Source := FPairs[AIndex].Coroutine.SvgPreviewXml;
+    if FPairs[AIndex].Scenario = dsSvg then
+    begin
+      LXml := FPairs[AIndex].Coroutine.SvgPreviewXml;
+      if LXml = '' then
+        LXml := FPairs[AIndex].Traditional.SvgPreviewXml;
+      if LXml <> '' then
+        FSvgView.Svg.Source := LXml;
+    end;
     PopulateGrid;
     TInterlocked.Exchange(FWakePending, 1);
   finally
     FRunning := False;
     FbtnRunAll.Enabled := True;
     FbtnRunSel.Enabled := True;
+    FchkRunTrad.Enabled := True;
+    FchkRunCoro.Enabled := True;
   end;
 end;
 
@@ -412,24 +469,45 @@ procedure TfrmCoroDslFmx.RunAllScenarios;
 var
   I, LFailed: Integer;
   LLines: TStringList;
+  LRunTrad, LRunCoro, LModeOk: Boolean;
+  LXml: string;
 begin
   if FRunning then
     Exit;
+  LRunTrad := FchkRunTrad.IsChecked;
+  LRunCoro := FchkRunCoro.IsChecked;
+  if (not LRunTrad) and (not LRunCoro) then
+  begin
+    FlblStatus.Text := _('Select at least one mode.');
+    Exit;
+  end;
   FRunning := True;
   FbtnRunAll.Enabled := False;
   FbtnRunSel.Enabled := False;
+  FchkRunTrad.Enabled := False;
+  FchkRunCoro.Enabled := False;
+  FTradMaxStallMs := 0;
+  FCoroMaxStallMs := 0;
   LFailed := 0;
   FlblStatus.Text := _('Running benchmarks...');
   Application.ProcessMessages;
   try
     for I := 0 to Length(FPairs) - 1 do
     begin
-      FPairs[I] := RunDslPair(FPairs[I].Scenario, FConfig, DslFmxUiPump, Self);
+      FPairs[I] := RunSelectedModes(FPairs[I].Scenario);
       UpdateMaxStalls(FPairs[I]);
-      if not FPairs[I].HasBoth then
+      LModeOk := ((not LRunTrad) or FPairs[I].Traditional.Success) and
+        ((not LRunCoro) or FPairs[I].Coroutine.Success);
+      if not LModeOk then
         Inc(LFailed);
-      if (FPairs[I].Scenario = dsSvg) and (FPairs[I].Coroutine.SvgPreviewXml <> '') then
-        FSvgView.Svg.Source := FPairs[I].Coroutine.SvgPreviewXml;
+      if FPairs[I].Scenario = dsSvg then
+      begin
+        LXml := FPairs[I].Coroutine.SvgPreviewXml;
+        if LXml = '' then
+          LXml := FPairs[I].Traditional.SvgPreviewXml;
+        if LXml <> '' then
+          FSvgView.Svg.Source := LXml;
+      end;
       PopulateGrid;
       TInterlocked.Exchange(FWakePending, 1);
       Application.ProcessMessages;
@@ -464,6 +542,8 @@ begin
     FRunning := False;
     FbtnRunAll.Enabled := True;
     FbtnRunSel.Enabled := True;
+    FchkRunTrad.Enabled := True;
+    FchkRunCoro.Enabled := True;
   end;
 end;
 
