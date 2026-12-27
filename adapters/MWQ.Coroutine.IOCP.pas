@@ -48,9 +48,15 @@ type
     FInFlight: Integer;
     FCompletedCount: Integer;
     FEmptyEvent: SyncObjs.TEvent;
+    FSkipHandles: array of THandle;
+    FSkipCount: Integer;
+    FLastSkipHandle: THandle;
     procedure ReaperLoop;
     procedure CompleteOp(AOp: PCoroIocpOp; ABytes, AError: DWORD);
-    function AcquireOp: PCoroIocpOp;
+    function FindSkipHandleIndexLocked(AHandle: THandle): Integer;
+    function CanTrackSkipHandle(AHandle: THandle): Boolean;
+    procedure SetSkipHandle(AHandle: THandle; AEnabled: Boolean);
+    function AcquireOp(AHandle: THandle; out ASkipOnSuccess: Boolean): PCoroIocpOp;
     procedure ReturnOpInternal(AOp: PCoroIocpOp);
   public
     /// <summary>Creates an IOCP completion port and starts one batching reaper thread.</summary>
@@ -60,7 +66,7 @@ type
     /// <summary>Associates an overlapped file or named-pipe handle with this IOCP port.</summary>
     function AssociateHandle(AHandle: THandle): Boolean;
     /// <summary>Submits an overlapped ReadFile at AOffset; returns op handle kept alive until ReleaseOp.</summary>
-    /// <remarks>Inline synchronous completions are routed through IOCP or PostWake without reentering Poll.</remarks>
+    /// <remarks>When FILE_SKIP_COMPLETION_PORT_ON_SUCCESS is active on AHandle, synchronous success completes inline without queuing an IOCP packet or reentering Poll.</remarks>
     function SubmitRead(AHandle: THandle; ABuffer: PByte; ALength: DWORD;
       AOffset: Int64; AEndpoint: TCoroPostEndpoint; const AToken: TCoroWaitToken;
       AFuture: TCoroFuture; ADoneEvent: SyncObjs.TEvent = nil;
@@ -90,7 +96,9 @@ implementation
 const
   IOCP_QUIT_KEY = NativeUInt(1);
   IOCP_BATCH_SIZE = 64;
+  IOCP_MAX_SKIP_HANDLES = 4096;
   CORO_ERROR_ABANDONED_WAIT_0 = 735;
+  FILE_SKIP_COMPLETION_PORT_ON_SUCCESS = $01;
 
 type
   TOverlappedEntry = record
@@ -106,6 +114,9 @@ type
     var ulNumEntriesRemoved: DWORD; dwMilliseconds: DWORD;
     fAlertable: BOOL): BOOL; stdcall;
 
+  TSetFileCompletionNotificationModes = function(FileHandle: THandle;
+    Flags: Byte): BOOL; stdcall;
+
   TCoroIocpReaper = class(TThread)
   private
     FEngine: TCoroIocpEngine;
@@ -117,6 +128,7 @@ type
 
 var
   GGetQueuedEx: TGetQueuedCompletionStatusEx;
+  GSetFileCompModes: TSetFileCompletionNotificationModes;
   GGetQueuedExLoaded: Integer;
 
 function CoroCancelIoEx(hFile: THandle; lpOverlapped: POverlapped): BOOL; stdcall;
@@ -166,7 +178,11 @@ begin
     Exit;
   LMod := GetModuleHandle('kernel32.dll');
   if LMod <> 0 then
+  begin
     GGetQueuedEx := TGetQueuedCompletionStatusEx(GetProcAddress(LMod, 'GetQueuedCompletionStatusEx'));
+    GSetFileCompModes := TSetFileCompletionNotificationModes(
+      GetProcAddress(LMod, 'SetFileCompletionNotificationModes'));
+  end;
   AtomicExchangeInt(GGetQueuedExLoaded, 1);
 end;
 
@@ -198,6 +214,8 @@ begin
   FStopped := 0;
   FInFlight := 0;
   FCompletedCount := 0;
+  FSkipCount := 0;
+  FLastSkipHandle := 0;
   FPort := CreateIoCompletionPort(INVALID_HANDLE_VALUE, 0, 0, 1);
   if FPort = 0 then
     raise Exception.CreateFmt('CreateIoCompletionPort failed: %d', [GetLastError]);
@@ -214,17 +232,88 @@ begin
   inherited Destroy;
 end;
 
+function TCoroIocpEngine.FindSkipHandleIndexLocked(AHandle: THandle): Integer;
+var
+  I: Integer;
+begin
+  for I := 0 to FSkipCount - 1 do
+    if FSkipHandles[I] = AHandle then
+      Exit(I);
+  Result := -1;
+end;
+
+function TCoroIocpEngine.CanTrackSkipHandle(AHandle: THandle): Boolean;
+begin
+  FLock.Enter;
+  try
+    Result := (FindSkipHandleIndexLocked(AHandle) >= 0) or
+      (FSkipCount < IOCP_MAX_SKIP_HANDLES);
+  finally
+    FLock.Leave;
+  end;
+end;
+
+procedure TCoroIocpEngine.SetSkipHandle(AHandle: THandle; AEnabled: Boolean);
+var
+  LIdx, LNewCap: Integer;
+begin
+  FLock.Enter;
+  try
+    LIdx := FindSkipHandleIndexLocked(AHandle);
+    if AEnabled then
+    begin
+      if LIdx < 0 then
+      begin
+        if FSkipCount >= Length(FSkipHandles) then
+        begin
+          LNewCap := Length(FSkipHandles) * 2;
+          if LNewCap < 16 then
+            LNewCap := 16;
+          if LNewCap > IOCP_MAX_SKIP_HANDLES then
+            LNewCap := IOCP_MAX_SKIP_HANDLES;
+          SetLength(FSkipHandles, LNewCap);
+        end;
+        FSkipHandles[FSkipCount] := AHandle;
+        Inc(FSkipCount);
+      end;
+      FLastSkipHandle := AHandle;
+    end
+    else if LIdx >= 0 then
+    begin
+      Dec(FSkipCount);
+      FSkipHandles[LIdx] := FSkipHandles[FSkipCount];
+      if FLastSkipHandle = AHandle then
+        FLastSkipHandle := 0;
+    end;
+  finally
+    FLock.Leave;
+  end;
+end;
+
 function TCoroIocpEngine.AssociateHandle(AHandle: THandle): Boolean;
 begin
   Result := (FPort <> 0) and
     (CreateIoCompletionPort(AHandle, FPort, NativeUInt(AHandle), 0) = FPort);
+  if Result and Assigned(GSetFileCompModes) and CanTrackSkipHandle(AHandle) then
+    SetSkipHandle(AHandle,
+      GSetFileCompModes(AHandle, FILE_SKIP_COMPLETION_PORT_ON_SUCCESS));
 end;
 
-function TCoroIocpEngine.AcquireOp: PCoroIocpOp;
+function TCoroIocpEngine.AcquireOp(AHandle: THandle; out ASkipOnSuccess: Boolean): PCoroIocpOp;
 begin
   FLock.Enter;
   try
     Result := PCoroIocpOp(FOpPool.Acquire);
+    if FSkipCount = 0 then
+      ASkipOnSuccess := False
+    else if AHandle = FLastSkipHandle then
+      ASkipOnSuccess := True
+    else
+    begin
+      ASkipOnSuccess := FindSkipHandleIndexLocked(AHandle) >= 0;
+      if ASkipOnSuccess then
+        FLastSkipHandle := AHandle;
+    end;
   finally
     FLock.Leave;
   end;
@@ -342,11 +431,12 @@ function TCoroIocpEngine.SubmitRead(AHandle: THandle; ABuffer: PByte; ALength: D
 var
   LRead: DWORD;
   LErr: DWORD;
+  LSkipOnSuccess: Boolean;
 begin
   Result := nil;
   if AtomicLoadInt(FStopped) <> 0 then
     Exit;
-  Result := AcquireOp;
+  Result := AcquireOp(AHandle, LSkipOnSuccess);
   Result^.Handle := AHandle;
   Result^.Buffer := ABuffer;
   Result^.Length := ALength;
@@ -361,9 +451,12 @@ begin
   FEmptyEvent.ResetEvent;
   AtomicIncInt(FInFlight);
   LRead := 0;
-  // Because the handle is bound to IOCP without FILE_SKIP_COMPLETION_PORT_ON_SUCCESS,
-  // both synchronous success (True) and ERROR_IO_PENDING deliver one IOCP packet.
-  if not ReadFile(AHandle, ABuffer^, ALength, LRead, @Result^.Overlapped) then
+  if ReadFile(AHandle, ABuffer^, ALength, LRead, @Result^.Overlapped) then
+  begin
+    if LSkipOnSuccess then
+      CompleteOp(Result, LRead, ERROR_SUCCESS);
+  end
+  else
   begin
     LErr := GetLastError;
     if LErr <> ERROR_IO_PENDING then
@@ -377,11 +470,12 @@ function TCoroIocpEngine.SubmitWrite(AHandle: THandle; ABuffer: PByte; ALength: 
 var
   LWritten: DWORD;
   LErr: DWORD;
+  LSkipOnSuccess: Boolean;
 begin
   Result := nil;
   if AtomicLoadInt(FStopped) <> 0 then
     Exit;
-  Result := AcquireOp;
+  Result := AcquireOp(AHandle, LSkipOnSuccess);
   Result^.Handle := AHandle;
   Result^.Buffer := ABuffer;
   Result^.Length := ALength;
@@ -396,7 +490,12 @@ begin
   FEmptyEvent.ResetEvent;
   AtomicIncInt(FInFlight);
   LWritten := 0;
-  if not WriteFile(AHandle, ABuffer^, ALength, LWritten, @Result^.Overlapped) then
+  if WriteFile(AHandle, ABuffer^, ALength, LWritten, @Result^.Overlapped) then
+  begin
+    if LSkipOnSuccess then
+      CompleteOp(Result, LWritten, ERROR_SUCCESS);
+  end
+  else
   begin
     LErr := GetLastError;
     if LErr <> ERROR_IO_PENDING then
