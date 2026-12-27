@@ -311,8 +311,8 @@ begin
         begin
           LStepStart := DslNowMs;
           LSched.Poll(64, 0);
-          if Assigned(AOnPump) then
-            AOnPump(AUserData);
+//          if Assigned(AOnPump) then
+//            AOnPump(AUserData);
           LStepMs := DslNowMs - LStepStart;
           if LStepMs > LMaxStall then
             LMaxStall := LStepMs;
@@ -450,8 +450,8 @@ begin
       begin
         LStepStart := DslNowMs;
         LSched.Poll(256, 0);
-        if Assigned(AOnPump) then
-          AOnPump(AUserData);
+//        if Assigned(AOnPump) then
+//          AOnPump(AUserData);
         LStepMs := DslNowMs - LStepStart;
         if LStepMs > LMaxStall then
           LMaxStall := LStepMs;
@@ -607,8 +607,8 @@ begin
         begin
           LStepStart := DslNowMs;
           LSched.Poll(64, 0);
-          if Assigned(AOnPump) then
-            AOnPump(AUserData);
+//          if Assigned(AOnPump) then
+//            AOnPump(AUserData);
           LStepMs := DslNowMs - LStepStart;
           if LStepMs > LMaxStall then
             LMaxStall := LStepMs;
