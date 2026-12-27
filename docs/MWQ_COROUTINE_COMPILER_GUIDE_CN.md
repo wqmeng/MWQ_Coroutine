@@ -2,7 +2,7 @@
 
 [英文主文档](MWQ_COROUTINE_COMPILER_GUIDE.md)
 
-`MWQ.Coroutine.Compiler` 是一个独立、零外部依赖的 Object Pascal 源码到源码转换器，将线性编写的 `{ @coroutine }` 模板文件（`*.coro.pas`）编译为标准 `.pas` 状态机单元，直接对接第一阶段 `MWQ_Coroutine` 运行时。转换器本体和生成的 `.pas` 代码均可在 Delphi（DCC32/DCC64）与 Free Pascal / Lazarus（FPC 3.2.2+）上通用编译。
+`MWQ.Coroutine.Compiler` 是一个独立、零外部依赖的 Object Pascal 源码到源码转换器，将线性编写的 `{ @coroutine }` 模板文件（`*.coro.pas`）编译为标准 `.pas` 状态机单元，直接对接 `MWQ_Coroutine` 运行时内核。转换器本体和生成的 `.pas` 代码均可在 Delphi（DCC32/DCC64）与 Free Pascal / Lazarus（FPC 3.2.2+）上通用编译。
 
 ---
 
@@ -153,7 +153,7 @@ function SpawnRunMyTask(const AInput: TMyTaskInput;
   AFinalizeCount: PInteger = nil): TCoroHandle;
 ```
 
-使用方式与第一阶段手写状态机完全一致：
+使用方式与手写状态机（直用运行时 API）完全一致：
 
 ```pascal
 LHandle := SpawnRunMyTask(LInput);

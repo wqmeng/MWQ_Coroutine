@@ -4,8 +4,8 @@
 
 本目录包含**两套相互独立的图形界面压测与对比 Demo**，每套均提供 **Delphi VCL**、**Delphi FMX** 与 **Lazarus LCL** 三个版本：
 
-1. **第一阶段 Demo（`demo/vcl/`、`demo/fmx/`、`demo/lazarus/`）** — 手写无栈协程状态机。
-2. **第二阶段 DSL Demo（`demo/dsl/vcl/`、`demo/dsl/fmx/`、`demo/dsl/lazarus/`）** — 使用线性 `{ @coroutine }` 模板，由 `MWQ.Coroutine.Compiler.exe` 自动展开为状态机（零手写状态机）。
+1. **手写状态机 Demo（`demo/vcl/`、`demo/fmx/`、`demo/lazarus/`）** — 直接调用运行时 API 编写无栈协程状态机。
+2. **DSL 模板 Demo（`demo/dsl/vcl/`、`demo/dsl/fmx/`、`demo/dsl/lazarus/`）** — 使用线性 `{ @coroutine }` 模板，由 `MWQ.Coroutine.Compiler.exe` 自动展开为状态机（零手写状态机）。
 
 ---
 
@@ -13,44 +13,44 @@
 
 ```text
 demo/
-├── common/                          # 只读复用公共组件 + 第一阶段压测引擎
+├── common/                          # 只读复用公共组件 + 手写状态机压测引擎
 │   ├── Demo.Coro.Types.pas          # 场景枚举、配置、结果与对比记录
 │   ├── Demo.Coro.I18n.pas           # GnuGetText 双语词库加载（FPC 下 fmShareDenyNone 共享读取）
 │   ├── Demo.Coro.ChartData.pas      # 柱状图布局与配色数据
 │   ├── Demo.Coro.Crypto.pas         # AES-256-CBC BCrypt 加解密封装
 │   ├── Demo.Coro.SvgData.pas        # 确定性 SVG 示例数据生成
 │   ├── Demo.Coro.HttpServer.pas     # 进程内回环 HTTP / WebSocket 服务
-│   └── Demo.Coro.BenchEngine.pas    # 第一阶段手写状态机压测引擎
+│   └── Demo.Coro.BenchEngine.pas    # 手写状态机压测引擎
 ├── locale/                          # GnuGetText 词库（en / zh_CN 的 default.po 与 default.mo）
-├── vcl/                             # 第一阶段 Delphi VCL Demo（CoroStressVcl.dpr）
-├── fmx/                             # 第一阶段 Delphi FMX Demo（CoroStressFmx.dpr）
-├── lazarus/                         # 第一阶段 Lazarus 4.8 LCL Demo（CoroStressLaz.lpi）
-└── dsl/                             # 第二阶段 .coro.pas DSL 演示套件（独立存放，不覆盖第一阶段）
+├── vcl/                             # 手写状态机 Delphi VCL Demo（CoroStressVcl.dpr）
+├── fmx/                             # 手写状态机 Delphi FMX Demo（CoroStressFmx.dpr）
+├── lazarus/                         # 手写状态机 Lazarus 4.8 LCL Demo（CoroStressLaz.lpi）
+└── dsl/                             # .coro.pas DSL 演示套件（独立存放，不覆盖上级手写 Demo）
     ├── templates/                   # 人工编写的线性协程模板（*.coro.pas）
     │   └── Demo.Dsl.CoroWorkflows.coro.pas
     ├── gen/                         # 转换器自动生成的持久化单元与 SourceMap
     │   ├── Demo.Dsl.CoroWorkflows.pas
     │   └── Demo.Dsl.CoroWorkflows.map
-    ├── common/                      # 第二阶段工作线程运行时与压测引擎（引用 Demo.Dsl.CoroWorkflows）
+    ├── common/                      # DSL 工作线程运行时与压测引擎（引用 Demo.Dsl.CoroWorkflows）
     │   ├── Demo.Dsl.WorkerRuntime.pas
     │   └── Demo.Dsl.BenchEngine.pas
-    ├── vcl/                         # 第二阶段 Delphi VCL Demo（CoroDslVcl.dpr）
-    ├── fmx/                         # 第二阶段 Delphi FMX Demo（CoroDslFmx.dpr）
-    └── lazarus/                     # 第二阶段 Lazarus 4.8 LCL Demo（CoroDslLaz.lpi）
+    ├── vcl/                         # DSL Delphi VCL Demo（CoroDslVcl.dpr）
+    ├── fmx/                         # DSL Delphi FMX Demo（CoroDslFmx.dpr）
+    └── lazarus/                     # DSL Lazarus 4.8 LCL Demo（CoroDslLaz.lpi）
 ```
 
 ---
 
-## 2. `dsl/` 目录 Demo 与上级第一阶段 Demo 的区别
+## 2. `dsl/` 模板 Demo 与上级手写状态机 Demo 的区别
 
-| 对比项 | 第一阶段（`demo/{vcl,fmx,lazarus}`） | 第二阶段（`demo/dsl/{vcl,fmx,lazarus}`） |
+| 对比项 | 手写状态机（`demo/{vcl,fmx,lazarus}`） | DSL 模板（`demo/dsl/{vcl,fmx,lazarus}`） |
 |---|---|---|
 | **工程文件** | `CoroStressVcl.dpr`、`CoroStressFmx.dpr`、`CoroStressLaz.lpi` | `CoroDslVcl.dpr`、`CoroDslFmx.dpr`、`CoroDslLaz.lpi` |
 | **协程写法** | 手写 `TCoroResume` 状态机（显式管理 `BeginWait`、`Step`、`Token`、`TCoroBlockPool`） | 纯线性 `{ @coroutine }` 过程，直接写 `Await(...)`、`try..finally`、`for`、`case`、`repeat`、`Break`、`Continue`、`Exit` |
 | **是否依赖转换器** | 否 — 标准 Delphi / FPC 直接编译 | 通过 `tools/coro-prebuild.bat` 调用 `MWQ.Coroutine.Compiler.exe` 将 `.coro.pas` 展开到 `dsl/gen/*.pas`（产物已持久化，不重跑也可直接编译） |
 | **引擎单元** | `demo/common/Demo.Coro.BenchEngine.pas` | `demo/dsl/common/Demo.Dsl.BenchEngine.pas` + `Demo.Dsl.WorkerRuntime.pas` |
 | **场景数量** | **17 个核心场景**（Win64 开启全部 3 个可选宏后共 **20 个**） | **12 个场景**（完整覆盖 5 个自动展开协程模板） |
-| **公共资源** | 拥有 `demo/common/` 与 `demo/locale/` | 只读复用 `demo/common/` 与 `demo/locale/`，绝不修改第一阶段文件 |
+| **公共资源** | 拥有 `demo/common/` 与 `demo/locale/` | 只读复用 `demo/common/` 与 `demo/locale/`，不修改上级 Demo 文件 |
 | **演示目的** | 验证运行时内核性能、底层适配器（IOCP、原生 SQLite、零分配 JSON、可选 `CrossSocket`/`ZSqlitePool`/`Neslib.Json`）及精细帧控制 | 验证 M6 源码转换器能把真实多阶段业务流无误展开为零警告、零泄漏、性能相当的状态机 |
 
 ---
@@ -88,7 +88,7 @@ demo/
 
 ## 4. 压测场景清单
 
-### 第一阶段（`demo/{vcl,fmx,lazarus}`）— 17 核心 + 3 可选
+### 手写状态机 Demo（`demo/{vcl,fmx,lazarus}`）— 17 核心 + 3 可选
 
 1. `dsFileIo` — 文件 I/O（并发读写）
 2. `dsIocpFile` — Windows IOCP 重叠文件读取（64 块）
@@ -111,7 +111,7 @@ demo/
 19. `dsProducerConsumer` — 多任务生产者-消费者
 20. `dsTimerCancel` — 调度器定时与取消风暴
 
-### 第二阶段（`demo/dsl/{vcl,fmx,lazarus}`）— 12 个场景
+### DSL 模板 Demo（`demo/dsl/{vcl,fmx,lazarus}`）— 12 个场景
 
 `dsFileIo`、`dsIocpPipes`、`dsStream`、`dsJsonFast`、`dsSvg`、`dsZlib`、`dsCrypto`、`dsSqliteNative`、`dsHttpGetPost`、`dsWebSocket`、`dsProducerConsumer`、`dsTimerCancel`。
 

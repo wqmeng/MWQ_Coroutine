@@ -9,7 +9,7 @@ MWQ_Coroutine 是面向 Delphi 和 Free Pascal（含 Lazarus）的通用无栈�
 - 使用纯 RTL Object Pascal 实现共享内核（`src/`），通过显式状态机挂起与恢复协程，稳态调度零堆分配抖动。
 - 每个调度器由单一所属线程驱动，同时支持实时时钟与模拟时钟。
 - 可选集成隔离在 `adapters/`（线程池、跨平台原生 SQLite3、Windows IOCP），核心不耦合界面、网络或数据库框架。
-- 提供独立零依赖 Pascal 源码转换器（`compiler/MWQ.Coroutine.Compiler.dpr`），将线性编写的 `{ @coroutine }` `.coro.pas` 模板编译为与第一阶段等价的标准 `.pas` 状态机，支持精确 `(line,col)` 诊断与 SourceMap。
+- 提供独立零依赖 Pascal 源码转换器（`compiler/MWQ.Coroutine.Compiler.dpr`），将线性编写的 `{ @coroutine }` `.coro.pas` 模板编译为与直接手写运行时 API 等价的标准 `.pas` 状态机，支持精确 `(line,col)` 诊断与 SourceMap。
 
 ## 仓库目录结构
 
@@ -25,7 +25,7 @@ MWQ_Coroutine 是面向 Delphi 和 Free Pascal（含 Lazarus）的通用无栈�
 
 ## 快速开始
 
-### 1. 运行核心运行时测试（第一阶段）
+### 1. 运行核心运行时测试
 
 ```powershell
 # Delphi Win32 / Win64
@@ -40,7 +40,7 @@ fpc -B -Mdelphi -gh -Fusrc -Futests\common -FUout\fpc -FEout\fpc tests\CoroTests
 out\fpc\CoroTests.exe
 ```
 
-### 2. 使用第二阶段源码转换器（`MWQ.Coroutine.Compiler.exe`）
+### 2. 使用可选源码转换器（`MWQ.Coroutine.Compiler.exe`）
 
 完整语法规则、诊断错误码（`CORO000`–`CORO014`）及 Delphi/Lazarus 构建前集成见 [源码转换器使用指南](docs/MWQ_COROUTINE_COMPILER_GUIDE_CN.md)。
 
@@ -58,11 +58,11 @@ out\comp\MWQ.Coroutine.Compiler.exe -i compiler\tests\sample_loop_finally.coro.p
 
 ### 3. 运行图形界面对比 Demo
 
-- **第一阶段手写状态机 Demo（原样保留）：**
+- **手写状态机 Demo（直用运行时 API）：**
   - **Delphi VCL：** `demo/vcl/CoroStressVcl.dpr`（Win64 可选宏：`-dUSE_ZSQLITE`、`-dUSE_NESLIB_JSON`、`-dUSE_CROSSSOCKET`）。
   - **Delphi FMX：** `demo/fmx/CoroStressFmx.dpr`（同上可选宏）。
   - **Lazarus 4.8 LCL：** `demo/lazarus/CoroStressLaz.lpi`。
-- **第二阶段 `.coro.pas` 模板自动展开 Demo（`demo/dsl/`，12 场景，零手写状态机）：**
+- **`.coro.pas` DSL 模板自动展开 Demo（`demo/dsl/`，12 场景，零手写状态机）：**
   - 模板：`demo/dsl/templates/Demo.Dsl.CoroWorkflows.coro.pas` → 持久复用展开文件 `demo/dsl/gen/Demo.Dsl.CoroWorkflows.pas`。
   - **Delphi VCL：** `demo/dsl/vcl/CoroDslVcl.dpr`
   - **Delphi FMX：** `demo/dsl/fmx/CoroDslFmx.dpr`
@@ -71,13 +71,13 @@ out\comp\MWQ.Coroutine.Compiler.exe -i compiler\tests\sample_loop_finally.coro.p
 
 ## 当前里程碑
 
-- **`v1.0.0-runtime-core`：** 第一阶段跨 Delphi/FPC 纯无栈协程运行库内核完成（DCC32 37.0、DCC64 37.0 与 FPC 3.2.2 Win32 `43/43` 测试零警告通过，FPC HeapTrc `0` 泄漏）。
+- **`v1.0.0-runtime-core`：** 跨 Delphi/FPC 纯无栈协程运行库内核完成（DCC32 37.0、DCC64 37.0 与 FPC 3.2.2 Win32 `43/43` 测试零警告通过，FPC HeapTrc `0` 泄漏）。
 - **`v1.1.0-io-acceptance`：** 在不修改外部仓库的前提下完成隔离异步与常用库验收（`CoroIoTests.dpr`：DCC32 `8/8`、DCC64 `8/8`、FPC 3.2.2 Win32 `7/7`；`CoroDelphiTests.dpr`：DCC32 `8/8`、DCC64 `8/8`）。
 - **`v1.1.1-runtime-ordered`：** 在 `adapters/MWQ.Coroutine.ThreadPool.pas` 增量新增可选 `SubmitOrdered` 按 Key 严格 FIFO 队列（不改 `MWQ_ThreadPool`）。
 - **`v1.2.0-gui-stress-demos` & `v1.2.1-gui-stress-demos`：** 新增 VCL / FMX / Lazarus LCL 三套图形压测对比 Demo，采用常驻 4 线程环形缓冲池与 `TEvent` 唤醒，含 SVG 预览、实时对比柱状图及 GnuGetText 中英词库。
 - **`v1.3.0-sqlite-native`：** 新增跨平台零依赖 `adapters/MWQ.Coroutine.SqliteNative.pas`（`TCoroSqliteConn`、`TCoroSqliteStmt` `Reset` 复用、`TCoroSqlitePool`，Windows `sqlite3.dll` 与 POSIX/Android `libsqlite3.so`）。480 次 WAL 写读 Delphi Win64 仅 `6.13 / 10.03 ms`（比每操作 FireDAC 快 138x/334x），FPC/Lazarus Win64 仅 `4.00 / 12.00 ms`。
 - **`v1.4.0-phase1-complete` & `v1.4.1-phase1-demo-verified`：** 新增可选 Windows `adapters/MWQ.Coroutine.IOCP.pas`（`GetQueuedCompletionStatusEx` 批量收割、池化 `TCoroIocpOp`、`CancelIoEx`）、零分配 UTF-8 指针 JSON（`dsJsonFast`，协程比 `System.JSON` 快 157x）、无缓存磁盘 IOCP、命名管道 IOCP（单线程 `57.8x–72.4x`）、可选 `CrossSocket` TCP IOCP（FMX64 `2.16x`）、1280×900 布局适配及 FPC `default.mo` `fmShareDenyNone` 共享修复（`VCL32`/`FMX32`/`LAZ64` `17/17`，`VCL64`/`FMX64` 全可选宏 `20/20`，全部 `Failed=0`）。
-- **`v2.0.0-m6-compiler-mvp`：** 第二阶段（M6）独立跨 Delphi/FPC 协程源码转换器首版（`compiler/MWQ.Coroutine.Compiler.dpr`），含纯零依赖词法/条件编译/AST 解析器、精确 `(line,col)` 诊断（`CORO000`–`CORO010`）、`@generated-by` 防覆盖、嵌套逆序 `try..finally`、`// @src` 位置注解、`--emit-line` 与独立 `-m` SourceMap，三端零警告零泄漏且与手写状态机等价。
+- **`v2.0.0-m6-compiler-mvp`：** 独立跨 Delphi/FPC 协程源码转换器首版（`compiler/MWQ.Coroutine.Compiler.dpr`），含纯零依赖词法/条件编译/AST 解析器、精确 `(line,col)` 诊断（`CORO000`–`CORO010`）、`@generated-by` 防覆盖、嵌套逆序 `try..finally`、`// @src` 位置注解、`--emit-line` 与独立 `-m` SourceMap，三端零警告零泄漏且与手写状态机等价。
 - **`v2.1.0-m6-control-flow`：** 补齐 `case`（单值/逗号/`a..b` 区间/`else`）、`for..to`/`for..downto`（单次求值带类型 `_ForEnd` 字段 + 防溢出 `Inc`/`Dec`）、`repeat..until`、`Break`、`Continue`、`Exit` 状态机降级（含 LIFO `try..finally` 展开与循环重入重置）及 `CORO013`/`CORO014` 诊断（7 项控制流 + 5 项回归 + 9 项负例三端零警告零泄漏通过）。
 - **暂缓：** M4 TradeHub 宿主试点保持暂缓，不影响 TradeHub、`MWQ_StockPack` 与 `MWQ_ThreadPool` 稳定运行。
 

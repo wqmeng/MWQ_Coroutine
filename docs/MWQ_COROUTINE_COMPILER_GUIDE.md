@@ -2,7 +2,7 @@
 
 [Chinese supplement](MWQ_COROUTINE_COMPILER_GUIDE_CN.md)
 
-`MWQ.Coroutine.Compiler` is a standalone, zero-dependency Object Pascal source-to-source translator that compiles linear `{ @coroutine }` template files (`*.coro.pas`) into standard `.pas` state machines targeting the Phase 1 `MWQ_Coroutine` runtime. Both the compiler executable and its generated `.pas` units build identically on Delphi (DCC32/DCC64) and Free Pascal / Lazarus (FPC 3.2.2+).
+`MWQ.Coroutine.Compiler` is a standalone, zero-dependency Object Pascal source-to-source translator that compiles linear `{ @coroutine }` template files (`*.coro.pas`) into standard `.pas` state machines targeting the `MWQ_Coroutine` runtime core. Both the compiler executable and its generated `.pas` units build identically on Delphi (DCC32/DCC64) and Free Pascal / Lazarus (FPC 3.2.2+).
 
 ---
 
@@ -153,7 +153,7 @@ function SpawnRunMyTask(const AInput: TMyTaskInput;
   AFinalizeCount: PInteger = nil): TCoroHandle;
 ```
 
-Spawn and drive it with the Phase 1 scheduler exactly like a handwritten state machine:
+Spawn and drive it with `TCoroScheduler` exactly like a handwritten state machine:
 
 ```pascal
 LHandle := SpawnRunMyTask(LInput);

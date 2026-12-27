@@ -4,8 +4,8 @@
 
 This directory contains **two side-by-side sets of GUI benchmark & stress demos**, each provided in **Delphi VCL**, **Delphi FMX**, and **Lazarus LCL**:
 
-1. **Phase 1 demos (`demo/vcl/`, `demo/fmx/`, `demo/lazarus/`)** — handwritten stackless coroutine state machines.
-2. **Phase 2 DSL demos (`demo/dsl/vcl/`, `demo/dsl/fmx/`, `demo/dsl/lazarus/`)** — linear `{ @coroutine }` templates automatically translated by `MWQ.Coroutine.Compiler.exe` (zero handwritten state machines).
+1. **Handwritten state-machine demos (`demo/vcl/`, `demo/fmx/`, `demo/lazarus/`)** — use the stackless coroutine runtime API directly with handwritten state machines.
+2. **DSL template demos (`demo/dsl/vcl/`, `demo/dsl/fmx/`, `demo/dsl/lazarus/`)** — linear `{ @coroutine }` templates automatically translated by `MWQ.Coroutine.Compiler.exe` (zero handwritten state machines).
 
 ---
 
@@ -13,37 +13,37 @@ This directory contains **two side-by-side sets of GUI benchmark & stress demos*
 
 ```text
 demo/
-├── common/                          # Shared read-only helpers + Phase 1 bench engine
+├── common/                          # Shared read-only helpers + handwritten bench engine
 │   ├── Demo.Coro.Types.pas          # Scenario IDs, config, result & pair records
 │   ├── Demo.Coro.I18n.pas           # GnuGetText localization (en / zh_CN, fmShareDenyNone on FPC)
 │   ├── Demo.Coro.ChartData.pas      # Bar-chart geometry & color layout
 │   ├── Demo.Coro.Crypto.pas         # AES-256-CBC BCrypt helper
 │   ├── Demo.Coro.SvgData.pas        # Deterministic SVG sample generator
 │   ├── Demo.Coro.HttpServer.pas     # In-process loopback HTTP/WebSocket server
-│   └── Demo.Coro.BenchEngine.pas    # Phase 1 handwritten state-machine benchmark engine
+│   └── Demo.Coro.BenchEngine.pas    # Handwritten state-machine benchmark engine
 ├── locale/                          # GnuGetText catalogs (en / zh_CN default.po & default.mo)
-├── vcl/                             # Phase 1 Delphi VCL GUI demo (CoroStressVcl.dpr)
-├── fmx/                             # Phase 1 Delphi FMX GUI demo (CoroStressFmx.dpr)
-├── lazarus/                         # Phase 1 Lazarus 4.8 LCL GUI demo (CoroStressLaz.lpi)
-└── dsl/                             # Phase 2 .coro.pas DSL demo suite (separate, never overwrites Phase 1)
+├── vcl/                             # Handwritten Delphi VCL GUI demo (CoroStressVcl.dpr)
+├── fmx/                             # Handwritten Delphi FMX GUI demo (CoroStressFmx.dpr)
+├── lazarus/                         # Handwritten Lazarus 4.8 LCL GUI demo (CoroStressLaz.lpi)
+└── dsl/                             # .coro.pas DSL demo suite (separate, never overwrites root demos)
     ├── templates/                   # Human-authored linear coroutine templates (*.coro.pas)
     │   └── Demo.Dsl.CoroWorkflows.coro.pas
     ├── gen/                         # Compiler-generated Pascal units & SourceMaps (persisted & reused)
     │   ├── Demo.Dsl.CoroWorkflows.pas
     │   └── Demo.Dsl.CoroWorkflows.map
-    ├── common/                      # Phase 2 worker runtime & bench engine (uses Demo.Dsl.CoroWorkflows)
+    ├── common/                      # DSL worker runtime & bench engine (uses Demo.Dsl.CoroWorkflows)
     │   ├── Demo.Dsl.WorkerRuntime.pas
     │   └── Demo.Dsl.BenchEngine.pas
-    ├── vcl/                         # Phase 2 Delphi VCL GUI demo (CoroDslVcl.dpr)
-    ├── fmx/                         # Phase 2 Delphi FMX GUI demo (CoroDslFmx.dpr)
-    └── lazarus/                     # Phase 2 Lazarus 4.8 LCL GUI demo (CoroDslLaz.lpi)
+    ├── vcl/                         # DSL Delphi VCL GUI demo (CoroDslVcl.dpr)
+    ├── fmx/                         # DSL Delphi FMX GUI demo (CoroDslFmx.dpr)
+    └── lazarus/                     # DSL Lazarus 4.8 LCL GUI demo (CoroDslLaz.lpi)
 ```
 
 ---
 
-## 2. Phase 1 Demos vs Phase 2 (`dsl/`) Demos
+## 2. Handwritten Runtime Demos vs DSL Template (`dsl/`) Demos
 
-| Dimension | Phase 1 (`demo/{vcl,fmx,lazarus}`) | Phase 2 (`demo/dsl/{vcl,fmx,lazarus}`) |
+| Dimension | Handwritten (`demo/{vcl,fmx,lazarus}`) | DSL Template (`demo/dsl/{vcl,fmx,lazarus}`) |
 |---|---|---|
 | **Projects** | `CoroStressVcl.dpr`, `CoroStressFmx.dpr`, `CoroStressLaz.lpi` | `CoroDslVcl.dpr`, `CoroDslFmx.dpr`, `CoroDslLaz.lpi` |
 | **Coroutine style** | Handwritten `TCoroResume` state machines (`BeginWait`, `Step`, `Token`, `TCoroBlockPool`) | Pure linear `{ @coroutine }` procedures using `Await(...)`, `try..finally`, `for`, `case`, `repeat`, `Break`, `Continue`, `Exit` |
@@ -87,7 +87,7 @@ demo/
 
 ## 4. Scenario Coverage
 
-### Phase 1 (`demo/{vcl,fmx,lazarus}`) — 17 core + 3 optional
+### Handwritten Runtime Demos (`demo/{vcl,fmx,lazarus}`) — 17 core + 3 optional
 
 1. `dsFileIo` — File I/O (concurrent read/write)
 2. `dsIocpFile` — Windows IOCP overlapped file read (64 blocks)
@@ -110,7 +110,7 @@ demo/
 19. `dsProducerConsumer` — Multi-task producer-consumer
 20. `dsTimerCancel` — Scheduler timer & cancel storm
 
-### Phase 2 (`demo/dsl/{vcl,fmx,lazarus}`) — 12 scenarios
+### DSL Template Demos (`demo/dsl/{vcl,fmx,lazarus}`) — 12 scenarios
 
 `dsFileIo`, `dsIocpPipes`, `dsStream`, `dsJsonFast`, `dsSvg`, `dsZlib`, `dsCrypto`, `dsSqliteNative`, `dsHttpGetPost`, `dsWebSocket`, `dsProducerConsumer`, `dsTimerCancel`.
 

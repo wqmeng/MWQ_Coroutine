@@ -10,8 +10,8 @@
 
 | Goal | Use This API / Pattern | Why |
 |---|---|---|
-| Write readable sequential async workflows (`Await`, `try..finally`, `for`/`case`/`repeat`) | Phase 2 `.coro.pas` template (`{ @coroutine }`) | Compiler lowers linear code into pooled state machines with LIFO cleanup unwinding. |
-| Zero build-step or ultra-custom low-level state machine | Phase 1 handwritten `TCoroResume` + `TCoroBlockPool` | Direct control over frame layout, wait tokens, timers, and zero-copy pointers. |
+| Write readable sequential async workflows (`Await`, `try..finally`, `for`/`case`/`repeat`) | DSL template `.coro.pas` (`{ @coroutine }`) | Compiler lowers linear code into pooled state machines with LIFO cleanup unwinding. |
+| Zero build-step or ultra-custom low-level state machine | Handwritten `TCoroResume` + `TCoroBlockPool` (direct runtime API) | Direct control over frame layout, wait tokens, timers, and zero-copy pointers. |
 | Return one async result across threads (with error snapshot & refcount) | `TCoroFuture` | Thread-safe single-shot settlement (`fsSucceeded`/`fsFailed`/`fsCancelled`), `PeekError` without copy. |
 | Post completion/cancel from worker threads safely during shutdown | `TCoroPostEndpoint` | Decouples worker lifetime from scheduler lifetime; `Detach` drops late events safely. |
 | Correlate external RPC/IO requests, epochs, duplicates, late replies | `TCoroRequestTable` | Generation-checked `TCoroRequestId` + epoch validation + zero steady-state heap allocation. |
@@ -266,7 +266,7 @@ Owner-thread child handle tracker (never stores frame pointers):
 
 ## 4. End-to-End Coding Recipes
 
-### Recipe 1: Phase 2 Linear `.coro.pas` Workflow (Recommended)
+### Recipe 1: Linear `.coro.pas` DSL Workflow (Recommended)
 
 Author in `Order.Workflow.coro.pas` (let IDE Pre-Build expand into `coro_gen/Order.Workflow.pas`):
 
@@ -332,7 +332,7 @@ Call from normal Pascal code (`uses Order.Workflow;`):
 LHandle := SpawnOrderSubmitWorkflow(LInput);
 ```
 
-### Recipe 2: Phase 1 Handwritten State Machine (with Timeout & Cleanup)
+### Recipe 2: Handwritten State Machine (Direct Runtime API, with Timeout & Cleanup)
 
 ```pascal
 type

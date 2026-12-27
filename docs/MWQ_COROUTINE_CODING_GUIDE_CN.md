@@ -10,8 +10,8 @@
 
 | 目标场景 | 推荐 API / 模式 | 原因 |
 |---|---|---|
-| 编写清晰的线性异步业务流（`Await`、`try..finally`、`for`/`case`/`repeat`） | 第二阶段 `.coro.pas` 模板（`{ @coroutine }`） | 编译器自动降级为池化状态机并按 LIFO 逆序展开清理块。 |
-| 无预构建步骤、或极度定制的底层状态机 | 第一阶段手写 `TCoroResume` + `TCoroBlockPool` | 直接掌控帧布局、等待令牌、定时器与零拷贝指针。 |
+| 编写清晰的线性异步业务流（`Await`、`try..finally`、`for`/`case`/`repeat`） | `.coro.pas` DSL 模板（`{ @coroutine }`） | 编译器自动降级为池化状态机并按 LIFO 逆序展开清理块。 |
+| 无预构建步骤、或极度定制的底层状态机 | 手写 `TCoroResume` + `TCoroBlockPool`（直用运行时 API） | 直接掌控帧布局、等待令牌、定时器与零拷贝指针。 |
 | 跨线程返回单个异步结果（含错误快照与引用计数） | `TCoroFuture` | 线程安全一次性定态（`fsSucceeded`/`fsFailed`/`fsCancelled`），`PeekError` 零拷贝读取。 |
 | 工作线程在关停期间安全投递完成/取消通知 | `TCoroPostEndpoint` | 将工作线程生命周期与调度器解耦，`Detach` 后安全丢弃迟到事件。 |
 | 关联外部 RPC/IO 请求、会话 Epoch、去重与迟到回调 | `TCoroRequestTable` | 带代际校验的 `TCoroRequestId` + Epoch 校验，稳态零堆分配。 |
@@ -264,7 +264,7 @@
 
 ## 4. 完整编程示例（可直接复用）
 
-### 示例 1：第二阶段 `.coro.pas` 线性业务流（推荐）
+### 示例 1：`.coro.pas` DSL 线性业务流（推荐）
 
 在 `Order.Workflow.coro.pas` 中编写（构建前由 IDE 自动展开到 `coro_gen/Order.Workflow.pas`）：
 
@@ -330,7 +330,7 @@ end.
 LHandle := SpawnOrderSubmitWorkflow(LInput);
 ```
 
-### 示例 2：第一阶段手写状态机（含超时与清理）
+### 示例 2：手写状态机（直用运行时 API，含超时与清理）
 
 ```pascal
 type
