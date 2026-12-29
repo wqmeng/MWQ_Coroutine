@@ -1,0 +1,49 @@
+﻿package MWQ_CoroutineCore;
+
+{$R *.res}
+{$IFDEF IMPLICITBUILDING This IFDEF should not be used by users}
+{$ALIGN 8}
+{$ASSERTIONS ON}
+{$BOOLEVAL OFF}
+{$DEBUGINFO OFF}
+{$EXTENDEDSYNTAX ON}
+{$IMPORTEDDATA ON}
+{$IOCHECKS ON}
+{$LOCALSYMBOLS ON}
+{$LONGSTRINGS ON}
+{$OPENSTRINGS ON}
+{$OPTIMIZATION OFF}
+{$OVERFLOWCHECKS OFF}
+{$RANGECHECKS OFF}
+{$REFERENCEINFO ON}
+{$SAFEDIVIDE OFF}
+{$STACKFRAMES ON}
+{$TYPEDADDRESS OFF}
+{$VARSTRINGCHECKS ON}
+{$WRITEABLECONST OFF}
+{$MINENUMSIZE 1}
+{$IMAGEBASE $400000}
+{$DEFINE DEBUG}
+{$ENDIF IMPLICITBUILDING}
+{$DESCRIPTION 'MWQ Coroutine Pure RTL Runtime Core'}
+{$RUNONLY}
+{$IMPLICITBUILD OFF}
+
+requires
+  rtl;
+
+contains
+  MWQ.Coroutine.Types in '..\..\src\MWQ.Coroutine.Types.pas',
+  MWQ.Coroutine.Pool in '..\..\src\MWQ.Coroutine.Pool.pas',
+  MWQ.Coroutine.Clock in '..\..\src\MWQ.Coroutine.Clock.pas',
+  MWQ.Coroutine.Timer in '..\..\src\MWQ.Coroutine.Timer.pas',
+  MWQ.Coroutine.Core in '..\..\src\MWQ.Coroutine.Core.pas',
+  MWQ.Coroutine.Inbox in '..\..\src\MWQ.Coroutine.Inbox.pas',
+  MWQ.Coroutine.Stats in '..\..\src\MWQ.Coroutine.Stats.pas',
+  MWQ.Coroutine.Scheduler in '..\..\src\MWQ.Coroutine.Scheduler.pas',
+  MWQ.Coroutine.Event in '..\..\src\MWQ.Coroutine.Event.pas',
+  MWQ.Coroutine.Future in '..\..\src\MWQ.Coroutine.Future.pas',
+  MWQ.Coroutine.Cancel in '..\..\src\MWQ.Coroutine.Cancel.pas',
+  MWQ.Coroutine.Request in '..\..\src\MWQ.Coroutine.Request.pas';
+
+end.

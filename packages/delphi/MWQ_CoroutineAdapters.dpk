@@ -1,0 +1,42 @@
+﻿package MWQ_CoroutineAdapters;
+
+{$R *.res}
+{$IFDEF IMPLICITBUILDING This IFDEF should not be used by users}
+{$ALIGN 8}
+{$ASSERTIONS ON}
+{$BOOLEVAL OFF}
+{$DEBUGINFO OFF}
+{$EXTENDEDSYNTAX ON}
+{$IMPORTEDDATA ON}
+{$IOCHECKS ON}
+{$LOCALSYMBOLS ON}
+{$LONGSTRINGS ON}
+{$OPENSTRINGS ON}
+{$OPTIMIZATION OFF}
+{$OVERFLOWCHECKS OFF}
+{$RANGECHECKS OFF}
+{$REFERENCEINFO ON}
+{$SAFEDIVIDE OFF}
+{$STACKFRAMES ON}
+{$TYPEDADDRESS OFF}
+{$VARSTRINGCHECKS ON}
+{$WRITEABLECONST OFF}
+{$MINENUMSIZE 1}
+{$IMAGEBASE $400000}
+{$DEFINE DEBUG}
+{$ENDIF IMPLICITBUILDING}
+{$DESCRIPTION 'MWQ Coroutine Optional Runtime Adapters'}
+{$RUNONLY}
+{$IMPLICITBUILD ON}
+
+requires
+  rtl,
+  MWQ_CoroutineCore,
+  MWQ_ThreadPool;
+
+contains
+  MWQ.Coroutine.IOCP in '..\..\adapters\MWQ.Coroutine.IOCP.pas',
+  MWQ.Coroutine.SqliteNative in '..\..\adapters\MWQ.Coroutine.SqliteNative.pas',
+  MWQ.Coroutine.ThreadPool in '..\..\adapters\MWQ.Coroutine.ThreadPool.pas';
+
+end.
