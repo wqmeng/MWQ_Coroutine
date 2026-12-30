@@ -9,7 +9,9 @@ implementation
 uses
   SysUtils,
   Classes,
+  System.UITypes,
   Dialogs,
+  Vcl.FileCtrl,
   ToolsAPI,
   DCCStrs,
   MWQ.Coroutine.DesignConfig;
@@ -89,10 +91,32 @@ begin
   Result := (LCfg <> nil) and IsCoroPreBuildEnabled(LCfg.Value[sPreBuildEvent]);
 end;
 
+procedure CollectProjectModuleFiles(const AProject: IOTAProject; AOutFiles: TStrings);
+var
+  I: Integer;
+  LModInfo: IOTAModuleInfo;
+  LFileName: string;
+begin
+  AOutFiles.Clear;
+  if AProject = nil then
+    Exit;
+  for I := 0 to AProject.GetModuleCount - 1 do
+  begin
+    LModInfo := AProject.GetModule(I);
+    if LModInfo = nil then
+      Continue;
+    LFileName := Trim(LModInfo.FileName);
+    if LFileName <> '' then
+      AOutFiles.Add(LFileName);
+  end;
+end;
+
 procedure ToggleProjectCodeGen(const AProject: IOTAProject);
 var
   LCfg: IOTABuildConfiguration;
   LRepoRoot, LCurCmd, LToolCmd, LNewCmd, LCurPath, LNewPath: string;
+  LProjectDir, LSrcDir, LOutDir, LSrcRel, LOutRel, LPrompt: string;
+  LModules, LCandidates: TStringList;
   LEnabled: Boolean;
 begin
   LCfg := GetBaseConfig(AProject);
@@ -103,12 +127,15 @@ begin
   LEnabled := IsCoroPreBuildEnabled(LCurCmd);
   if LEnabled then
   begin
+    LOutRel := ExtractCoroOutDir(LCurCmd);
+    if LOutRel = '' then
+      LOutRel := CORO_DEFAULT_GEN_DIR;
     LNewCmd := RemoveCoroPreBuildCommand(LCurCmd, sLineBreak);
     LCfg.Value[sPreBuildEvent] := LNewCmd;
     if Trim(LNewCmd) = '' then
       LCfg.SetBoolean(sPreBuildEventCancelOnError, False);
     LCurPath := LCfg.Value[sUnitSearchPath];
-    LNewPath := RemoveSearchPathEntry(LCurPath, CORO_DEFAULT_GEN_DIR);
+    LNewPath := RemoveSearchPathEntry(LCurPath, LOutRel);
     if LNewPath <> LCurPath then
       LCfg.Value[sUnitSearchPath] := LNewPath;
   end
@@ -121,11 +148,49 @@ begin
         GetModuleName(HInstance) + '.', mtError, [mbOK], 0);
       Exit;
     end;
-    LToolCmd := BuildDelphiPreBuildCommand(LRepoRoot);
+
+    LProjectDir := ExtractFileDir(AProject.FileName);
+    LModules := TStringList.Create;
+    LCandidates := TStringList.Create;
+    try
+      CollectProjectModuleFiles(AProject, LModules);
+      FindCoroSourceDirs(LProjectDir, LModules, LCandidates);
+      if LCandidates.Count = 1 then
+        LSrcDir := LCandidates[0]
+      else
+      begin
+        if LCandidates.Count > 1 then
+        begin
+          LSrcDir := LCandidates[0];
+          LPrompt := 'Multiple *.coro.pas directories found. Select the coroutine source directory:';
+        end
+        else
+        begin
+          LSrcDir := LProjectDir;
+          LPrompt := 'No *.coro.pas files detected. Select the coroutine source directory:';
+        end;
+        if not SelectDirectory(LPrompt, '', LSrcDir) then
+          Exit;
+      end;
+    finally
+      LCandidates.Free;
+      LModules.Free;
+    end;
+
+    LOutDir := SuggestCoroOutDir(LSrcDir);
+    LSrcRel := ToRelativeProjectPath(LProjectDir, LSrcDir);
+    LOutRel := ToRelativeProjectPath(LProjectDir, LOutDir);
+    if MessageDlg(Format('Enable MWQ Coroutine CodeGen?' + sLineBreak +
+        'Source: %s' + sLineBreak +
+        'Output: %s', [LSrcRel, LOutRel]),
+        mtConfirmation, [mbOK, mbCancel], 0) <> mrOk then
+      Exit;
+
+    LToolCmd := BuildDelphiPreBuildCommand(LRepoRoot, LSrcRel, LOutRel);
     LCfg.Value[sPreBuildEvent] := AddCoroPreBuildCommand(LCurCmd, LToolCmd, sLineBreak);
     LCfg.SetBoolean(sPreBuildEventCancelOnError, True);
     LCurPath := LCfg.Value[sUnitSearchPath];
-    LNewPath := AddSearchPathEntry(LCurPath, CORO_DEFAULT_GEN_DIR);
+    LNewPath := AddSearchPathEntry(LCurPath, LOutRel);
     if LNewPath <> LCurPath then
       LCfg.Value[sUnitSearchPath] := LNewPath;
   end;
