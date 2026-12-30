@@ -14,6 +14,10 @@ const
   CORO_SQLITE_OK = 0;
   CORO_SQLITE_ROW = 100;
   CORO_SQLITE_DONE = 101;
+  CORO_SQLITE_INTEGER = 1;
+  CORO_SQLITE_FLOAT = 2;
+  CORO_SQLITE_TEXT = 3;
+  CORO_SQLITE_BLOB = 4;
   CORO_SQLITE_NULL = 5;
 
   CORO_SQLITE_OPEN_READONLY = $00000001;
@@ -48,6 +52,22 @@ type
     procedure BindText(AIndex: Integer; const AValue: string);
     /// <summary>Binds NULL to 1-based parameter AIndex.</summary>
     procedure BindNull(AIndex: Integer);
+    /// <summary>Binds a raw byte buffer as BLOB (copied by SQLite via SQLITE_TRANSIENT) to 1-based AIndex.</summary>
+    procedure BindBlobRaw(AIndex: Integer; AData: Pointer; ALength: Integer);
+    /// <summary>Binds TBytes as BLOB (copied by SQLite via SQLITE_TRANSIENT) to 1-based AIndex.</summary>
+    procedure BindBlob(AIndex: Integer; const AValue: TBytes);
+    /// <summary>Resolves a named SQL parameter (:name, @name, $name, or bare name) to its 1-based index.</summary>
+    function ParamIndex(const AName: string): Integer;
+    /// <summary>Binds a 64-bit integer to a named parameter.</summary>
+    procedure BindInt64ByName(const AName: string; AValue: Int64);
+    /// <summary>Binds a Double value to a named parameter.</summary>
+    procedure BindDoubleByName(const AName: string; AValue: Double);
+    /// <summary>Binds UTF-8 text to a named parameter.</summary>
+    procedure BindTextByName(const AName: string; const AValue: string);
+    /// <summary>Binds TBytes as BLOB to a named parameter.</summary>
+    procedure BindBlobByName(const AName: string; const AValue: TBytes);
+    /// <summary>Binds NULL to a named parameter.</summary>
+    procedure BindNullByName(const AName: string);
     /// <summary>Executes one step and returns raw SQLite status code (ROW/DONE).</summary>
     function StepRaw: Integer;
     /// <summary>Executes a non-query step expecting SQLITE_DONE.</summary>
@@ -62,6 +82,8 @@ type
     function ColumnDouble(ACol: Integer): Double;
     /// <summary>Reads 0-based column ACol as UTF-8 decoded string.</summary>
     function ColumnText(ACol: Integer): string;
+    /// <summary>Reads 0-based column ACol as copied raw BLOB bytes (nil when NULL or empty).</summary>
+    function ColumnBlob(ACol: Integer): TBytes;
     /// <summary>Raw sqlite3_stmt pointer for advanced zero-copy consumers.</summary>
     property Handle: Pointer read FStmt;
   end;
@@ -79,7 +101,8 @@ type
     destructor Destroy; override;
     /// <summary>Opens ADbPath using SQLITE_OPEN_NOMUTEX when ASingleThreadOwned is True.</summary>
     procedure Open(const ADbPath: string; const ALibraryPath: string = '';
-      ABusyTimeoutMs: Integer = 5000; ASingleThreadOwned: Boolean = True);
+      ABusyTimeoutMs: Integer = 5000; ASingleThreadOwned: Boolean = True;
+      AReadOnly: Boolean = False);
     /// <summary>Closes the native connection if open.</summary>
     procedure Close;
     /// <summary>Executes a SQL statement string that produces no result rows.</summary>
@@ -107,13 +130,15 @@ type
     FDbPath: string;
     FLibraryPath: string;
     FBusyTimeoutMs: Integer;
+    FReadOnly: Boolean;
     FMaxSize: Integer;
     FTotal: Integer;
     FClosed: Boolean;
     FIdle: array of TCoroSqliteConn;
   public
     constructor Create(const ADbPath: string; const ALibraryPath: string = '';
-      AMaxSize: Integer = 1; ABusyTimeoutMs: Integer = 5000);
+      AMaxSize: Integer = 1; ABusyTimeoutMs: Integer = 5000;
+      AReadOnly: Boolean = False);
     destructor Destroy; override;
     /// <summary>Borrows an open connection; raises ECoroSqliteError when closed or exhausted.</summary>
     function Acquire: TCoroSqliteConn;
@@ -167,10 +192,14 @@ type
   Tsqlite3_bind_text = function(stmt: Pointer; index: Integer; value: PAnsiChar;
     n: Integer; AFree: Pointer): Integer; cdecl;
   Tsqlite3_bind_null = function(stmt: Pointer; index: Integer): Integer; cdecl;
+  Tsqlite3_bind_blob = function(stmt: Pointer; index: Integer; value: Pointer;
+    n: Integer; AFree: Pointer): Integer; cdecl;
+  Tsqlite3_bind_parameter_index = function(stmt: Pointer; zName: PAnsiChar): Integer; cdecl;
   Tsqlite3_column_type = function(stmt: Pointer; col: Integer): Integer; cdecl;
   Tsqlite3_column_int64 = function(stmt: Pointer; col: Integer): Int64; cdecl;
   Tsqlite3_column_double = function(stmt: Pointer; col: Integer): Double; cdecl;
   Tsqlite3_column_text = function(stmt: Pointer; col: Integer): PAnsiChar; cdecl;
+  Tsqlite3_column_blob = function(stmt: Pointer; col: Integer): Pointer; cdecl;
   Tsqlite3_column_bytes = function(stmt: Pointer; col: Integer): Integer; cdecl;
   Tsqlite3_changes = function(db: Pointer): Integer; cdecl;
 
@@ -193,10 +222,13 @@ var
   GBindDouble: Tsqlite3_bind_double;
   GBindText: Tsqlite3_bind_text;
   GBindNull: Tsqlite3_bind_null;
+  GBindBlob: Tsqlite3_bind_blob;
+  GBindParameterIndex: Tsqlite3_bind_parameter_index;
   GColumnType: Tsqlite3_column_type;
   GColumnInt64: Tsqlite3_column_int64;
   GColumnDouble: Tsqlite3_column_double;
   GColumnText: Tsqlite3_column_text;
+  GColumnBlob: Tsqlite3_column_blob;
   GColumnBytes: Tsqlite3_column_bytes;
   GChanges: Tsqlite3_changes;
 
@@ -310,10 +342,13 @@ begin
     Resolve('sqlite3_bind_double', GBindDouble, False);
     Resolve('sqlite3_bind_text', GBindText, True);
     Resolve('sqlite3_bind_null', GBindNull, True);
+    Resolve('sqlite3_bind_blob', GBindBlob, False);
+    Resolve('sqlite3_bind_parameter_index', GBindParameterIndex, False);
     Resolve('sqlite3_column_type', GColumnType, True);
     Resolve('sqlite3_column_int64', GColumnInt64, True);
     Resolve('sqlite3_column_double', GColumnDouble, False);
     Resolve('sqlite3_column_text', GColumnText, True);
+    Resolve('sqlite3_column_blob', GColumnBlob, False);
     Resolve('sqlite3_column_bytes', GColumnBytes, True);
     Resolve('sqlite3_changes', GChanges, False);
     if LMissing <> '' then
@@ -412,6 +447,79 @@ begin
     raise ECoroSqliteError.Create(FOwner.FormatLastError(LRc));
 end;
 
+procedure TCoroSqliteStmt.BindBlobRaw(AIndex: Integer; AData: Pointer; ALength: Integer);
+var
+  LRc: Integer;
+  LEmpty: Byte;
+begin
+  EnsureValid;
+  if not Assigned(GBindBlob) then
+    raise ECoroSqliteError.Create('sqlite3_bind_blob is unavailable');
+  if (AData = nil) or (ALength <= 0) then
+  begin
+    LEmpty := 0;
+    LRc := GBindBlob(FStmt, AIndex, @LEmpty, 0, SQLITE_TRANSIENT);
+  end
+  else
+    LRc := GBindBlob(FStmt, AIndex, AData, ALength, SQLITE_TRANSIENT);
+  if LRc <> CORO_SQLITE_OK then
+    raise ECoroSqliteError.Create(FOwner.FormatLastError(LRc));
+end;
+
+procedure TCoroSqliteStmt.BindBlob(AIndex: Integer; const AValue: TBytes);
+begin
+  if Length(AValue) > 0 then
+    BindBlobRaw(AIndex, @AValue[0], Length(AValue))
+  else
+    BindBlobRaw(AIndex, nil, 0);
+end;
+
+function TCoroSqliteStmt.ParamIndex(const AName: string): Integer;
+var
+  LNameBytes: TBytes;
+  LTrimmed: string;
+begin
+  EnsureValid;
+  if not Assigned(GBindParameterIndex) then
+    raise ECoroSqliteError.Create('sqlite3_bind_parameter_index is unavailable');
+  LTrimmed := Trim(AName);
+  if LTrimmed = '' then
+    raise ECoroSqliteError.Create('SQLite parameter name is empty');
+  if (LTrimmed[1] <> ':') and (LTrimmed[1] <> '@') and (LTrimmed[1] <> '$') then
+    LTrimmed := ':' + LTrimmed;
+  LNameBytes := ToUtf8Bytes(LTrimmed);
+  SetLength(LNameBytes, Length(LNameBytes) + 1);
+  LNameBytes[High(LNameBytes)] := 0;
+  Result := GBindParameterIndex(FStmt, PAnsiChar(@LNameBytes[0]));
+  if Result <= 0 then
+    raise ECoroSqliteError.Create('SQLite parameter not found: ' + LTrimmed);
+end;
+
+procedure TCoroSqliteStmt.BindInt64ByName(const AName: string; AValue: Int64);
+begin
+  BindInt64(ParamIndex(AName), AValue);
+end;
+
+procedure TCoroSqliteStmt.BindDoubleByName(const AName: string; AValue: Double);
+begin
+  BindDouble(ParamIndex(AName), AValue);
+end;
+
+procedure TCoroSqliteStmt.BindTextByName(const AName: string; const AValue: string);
+begin
+  BindText(ParamIndex(AName), AValue);
+end;
+
+procedure TCoroSqliteStmt.BindBlobByName(const AName: string; const AValue: TBytes);
+begin
+  BindBlob(ParamIndex(AName), AValue);
+end;
+
+procedure TCoroSqliteStmt.BindNullByName(const AName: string);
+begin
+  BindNull(ParamIndex(AName));
+end;
+
 function TCoroSqliteStmt.StepRaw: Integer;
 begin
   EnsureValid;
@@ -472,6 +580,25 @@ begin
   Result := FromUtf8Ptr(LPtr, LLen);
 end;
 
+function TCoroSqliteStmt.ColumnBlob(ACol: Integer): TBytes;
+var
+  LPtr: Pointer;
+  LLen: Integer;
+begin
+  EnsureValid;
+  Result := nil;
+  if GColumnType(FStmt, ACol) = CORO_SQLITE_NULL then
+    Exit;
+  if not Assigned(GColumnBlob) then
+    raise ECoroSqliteError.Create('sqlite3_column_blob is unavailable');
+  LPtr := GColumnBlob(FStmt, ACol);
+  LLen := GColumnBytes(FStmt, ACol);
+  if (LPtr = nil) or (LLen <= 0) then
+    Exit;
+  SetLength(Result, LLen);
+  Move(LPtr^, Result[0], LLen);
+end;
+
 { TCoroSqliteConn }
 
 constructor TCoroSqliteConn.Create;
@@ -510,7 +637,7 @@ begin
 end;
 
 procedure TCoroSqliteConn.Open(const ADbPath, ALibraryPath: string;
-  ABusyTimeoutMs: Integer; ASingleThreadOwned: Boolean);
+  ABusyTimeoutMs: Integer; ASingleThreadOwned: Boolean; AReadOnly: Boolean);
 var
   LFlags: Integer;
   LPathBytes: TBytes;
@@ -520,7 +647,10 @@ begin
   Close;
   EnsureSqliteLibrary(ALibraryPath);
 
-  LFlags := CORO_SQLITE_OPEN_READWRITE or CORO_SQLITE_OPEN_CREATE;
+  if AReadOnly then
+    LFlags := CORO_SQLITE_OPEN_READONLY
+  else
+    LFlags := CORO_SQLITE_OPEN_READWRITE or CORO_SQLITE_OPEN_CREATE;
   if ASingleThreadOwned then
     LFlags := LFlags or CORO_SQLITE_OPEN_NOMUTEX;
 
@@ -649,13 +779,14 @@ end;
 { TCoroSqlitePool }
 
 constructor TCoroSqlitePool.Create(const ADbPath, ALibraryPath: string;
-  AMaxSize, ABusyTimeoutMs: Integer);
+  AMaxSize, ABusyTimeoutMs: Integer; AReadOnly: Boolean);
 begin
   inherited Create;
   FLock := SyncObjs.TCriticalSection.Create;
   FDbPath := ADbPath;
   FLibraryPath := ALibraryPath;
   FBusyTimeoutMs := ABusyTimeoutMs;
+  FReadOnly := AReadOnly;
   if AMaxSize < 1 then
     FMaxSize := 1
   else
@@ -696,7 +827,7 @@ begin
 
   Result := TCoroSqliteConn.Create;
   try
-    Result.Open(FDbPath, FLibraryPath, FBusyTimeoutMs, True);
+    Result.Open(FDbPath, FLibraryPath, FBusyTimeoutMs, True, FReadOnly);
   except
     FreeAndNil(Result);
     FLock.Enter;
