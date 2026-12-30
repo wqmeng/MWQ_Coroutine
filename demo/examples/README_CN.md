@@ -14,6 +14,7 @@
 | `04_http_to_sqlite/` | Delphi VCL GUI | 两段式串行 `Await` | 从内置回环 JSON 服务（或任意 URL）拉取报价 → 解析 JSON → 写入原生 SQLite3（`TCoroSqliteConn`/`TCoroSqliteStmt`）→ 回读最新记录并刷新界面。 |
 | `05_batch_sort/` | 控制台（Delphi & FPC） | 并行分块排序 + 归并 | 将 20,000 条字符串分为 8 块并发排序，在所属线程完成 K 路归并并校验严格升序。 |
 | `06_batch_file_hash/` | Delphi VCL GUI | 批量文件 I/O + 进度条 + 取消 | 扫描指定目录（默认 `src/`），4 线程并发计算 SHA-256 哈希（`THashSHA2`），实时更新进度条并支持取消。 |
+| `07_sqlite_bench/` | 控制台（Delphi Win32/Win64） | 直连 SQLite 功能回归 + 性能对比 | 全面验证 `MWQ.Coroutine.SqliteNative`（BLOB、命名参数、事务、只读池、并发 WAL、跨引擎一致性），并与 FireDAC `TFDQuery` 对比批量写/点查/扫描/更新/分页性能。 |
 
 ## 每个示例的标准目录结构
 
