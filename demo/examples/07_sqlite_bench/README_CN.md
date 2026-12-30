@@ -19,16 +19,23 @@
    - `NewsPage`（`ORDER BY ts DESC LIMIT 100 OFFSET ...` × 100 次）
    - 可选 `--real-db=<path>`（自动复制到临时目录测试，不触碰原库）
 
+## 内置 SQLite DLL（官方 3.55.0）
+
+- `bin\win32\sqlite3.dll`（32 位，官方 `sqlite-dll-win-x86-3550000.zip`）
+- `bin\win64\sqlite3.dll`（64 位，官方 `sqlite-dll-win-x64-3550000.zip`）
+
+默认按编译位数自动查找同目录 `sqlite3.dll`、`bin\win32|win64\sqlite3.dll` 或上级目录 `..\bin\win32|win64\sqlite3.dll`。
+
 ## 编译与运行
 
 ```powershell
-# Win32
+# Win32（自动使用 bin\win32\sqlite3.dll）
 dcc32 -B -NSSystem;Winapi;Data;FireDAC -Eout32 -N0out32 "-U..\..\..\adapters;." SqliteBenchDemo.dpr
-.\out32\SqliteBenchDemo.exe --sqlite="d:\Program Files (x86)\Embarcadero\Studio\37.0\bin\sqlite3.dll"
+.\out32\SqliteBenchDemo.exe
 
-# Win64
+# Win64（自动使用 bin\win64\sqlite3.dll）
 dcc64 -B -NSSystem;Winapi;Data;FireDAC -Eout64 -N0out64 "-U..\..\..\adapters;." SqliteBenchDemo.dpr
-.\out64\SqliteBenchDemo.exe --sqlite="d:\Program Files (x86)\Embarcadero\Studio\37.0\bin64\sqlite3.dll"
+.\out64\SqliteBenchDemo.exe
 ```
 
 ## 可选参数

@@ -25,11 +25,18 @@ end;
 
 function FindDefaultSqliteDll: string;
 var
-  LAppDir: string;
+  LAppDir, LSub, LCand: string;
 begin
   LAppDir := ExtractFilePath(ParamStr(0));
   if TFile.Exists(TPath.Combine(LAppDir, 'sqlite3.dll')) then
     Exit(TPath.Combine(LAppDir, 'sqlite3.dll'));
+  LSub := {$IFDEF WIN64}'bin\win64\sqlite3.dll'{$ELSE}'bin\win32\sqlite3.dll'{$ENDIF};
+  LCand := TPath.Combine(LAppDir, LSub);
+  if TFile.Exists(LCand) then
+    Exit(LCand);
+  LCand := ExpandFileName(TPath.Combine(LAppDir, '..\' + LSub));
+  if TFile.Exists(LCand) then
+    Exit(LCand);
   Result := 'sqlite3.dll';
 end;
 
