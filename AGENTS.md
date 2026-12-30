@@ -14,7 +14,6 @@ These rules apply to code, tests, examples, and documentation throughout this re
 |---|---|
 | `AGENTS.md` | `AGENTS_CN.md` |
 | `README.md` | `README_CN.md` |
-| `docs/MWQ_COROUTINE_IMPLEMENTATION_PLAN.md` | `docs/MWQ_COROUTINE_IMPLEMENTATION_PLAN_CN.md` |
 
 ## Keeping the pair in sync
 

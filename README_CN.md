@@ -21,7 +21,7 @@ MWQ_Coroutine 是面向 Delphi 和 Free Pascal（含 Lazarus）的通用无栈�
 | `tools/` | IDE 构建前自动展开脚本（Windows `coro-prebuild.bat`、POSIX `coro-prebuild.sh`），自动引导编译转换器并持久复用未改动 `.pas`。 |
 | `tests/` | 共享内核测试（`CoroTests.dpr`）、基准探针（`CoroBench.dpr`）、隔离 I/O 验收（`CoroIoTests.dpr`）与 Delphi 集成测试（`tests/delphi/CoroDelphiTests.dpr`）。 |
 | `demo/` | 三套图形界面压测对比 Demo（Delphi VCL、Delphi FMX、Lazarus LCL），共用 `demo/common/` 与 GnuGetText `demo/locale/`。 |
-| `docs/` | [通用无栈协程库实施计划](docs/MWQ_COROUTINE_IMPLEMENTATION_PLAN_CN.md) 与 [源码转换器使用指南](docs/MWQ_COROUTINE_COMPILER_GUIDE_CN.md)。 |
+| `docs/` | [协程编写规范](docs/MWQ_COROUTINE_CODING_GUIDE_CN.md) 与 [源码转换器使用指南](docs/MWQ_COROUTINE_COMPILER_GUIDE_CN.md)。 |
 
 ## 快速开始
 
@@ -85,7 +85,6 @@ out\comp\MWQ.Coroutine.Compiler.exe -i compiler\tests\sample_loop_finally.coro.p
 
 - [协程编写规范与 API 教学手册（人机双受众）](docs/MWQ_COROUTINE_CODING_GUIDE_CN.md)
 - [源码转换器使用指南（M6）](docs/MWQ_COROUTINE_COMPILER_GUIDE_CN.md)
-- [通用无栈协程库实施计划与验证记录](docs/MWQ_COROUTINE_IMPLEMENTATION_PLAN_CN.md)
 - [仓库开发约定](AGENTS_CN.md)
 
 ## 开源协议

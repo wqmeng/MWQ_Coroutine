@@ -14,7 +14,6 @@
 |---|---|
 | `AGENTS.md` | `AGENTS_CN.md` |
 | `README.md` | `README_CN.md` |
-| `docs/MWQ_COROUTINE_IMPLEMENTATION_PLAN.md` | `docs/MWQ_COROUTINE_IMPLEMENTATION_PLAN_CN.md` |
 
 ## 双语同步
 

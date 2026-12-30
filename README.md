@@ -21,7 +21,7 @@ MWQ_Coroutine is a general-purpose stackless coroutine library and optional Pasc
 | `tools/` | Zero-touch IDE pre-build hooks (`coro-prebuild.bat` for Delphi/Lazarus on Windows, `coro-prebuild.sh` for POSIX) that auto-bootstrap the compiler and reuse unchanged `.pas` outputs. |
 | `tests/` | Shared runtime tests (`CoroTests.dpr`), microbenchmarks (`CoroBench.dpr`), isolated I/O acceptance (`CoroIoTests.dpr`), and Delphi integration (`tests/delphi/CoroDelphiTests.dpr`). |
 | `demo/` | Three-framework GUI stress & Traditional-vs-Coroutine comparison demos: Delphi VCL, Delphi FMX, and Lazarus LCL, sharing `demo/common/` and GnuGetText `demo/locale/`. |
-| `docs/` | Authoritative [implementation plan](docs/MWQ_COROUTINE_IMPLEMENTATION_PLAN.md) and [source translator usage guide](docs/MWQ_COROUTINE_COMPILER_GUIDE.md). |
+| `docs/` | [Coding guide](docs/MWQ_COROUTINE_CODING_GUIDE.md) and [source translator usage guide](docs/MWQ_COROUTINE_COMPILER_GUIDE.md). |
 
 ## Quick start
 
@@ -85,7 +85,6 @@ out\comp\MWQ.Coroutine.Compiler.exe -i compiler\tests\sample_loop_finally.coro.p
 
 - [Coding guide & API specification (Human + AI)](docs/MWQ_COROUTINE_CODING_GUIDE.md)
 - [Source translator usage guide (M6)](docs/MWQ_COROUTINE_COMPILER_GUIDE.md)
-- [Implementation plan and verification log](docs/MWQ_COROUTINE_IMPLEMENTATION_PLAN.md)
 - [Project conventions](AGENTS.md)
 
 ## License
