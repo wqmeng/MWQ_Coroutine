@@ -70,6 +70,8 @@ type
     procedure HandleChartPaint(Sender: TObject);
     procedure HandleAutoRunTimer(Sender: TObject);
     procedure WmCoroWake(var AMessage: TMessage); message WM_CORO_WAKE;
+  protected
+    procedure CreateParams(var Params: TCreateParams); override;
   public
     constructor Create(AOwner: TComponent); override;
     constructor CreateNew(AOwner: TComponent; Dummy: Integer = 0); override;
@@ -80,6 +82,17 @@ var
   frmCoroStressVcl: TfrmCoroStressVcl;
 
 implementation
+
+procedure TfrmCoroStressVcl.CreateParams(var Params: TCreateParams);
+begin
+  inherited CreateParams(Params);
+  if Application.MainFormOnTaskbar and
+     ((Application.MainForm = nil) or (Application.MainForm = Self)) then
+  begin
+    Params.ExStyle := Params.ExStyle or WS_EX_APPWINDOW;
+    Params.WndParent := 0;
+  end;
+end;
 
 procedure VclUiPump(AUserData: Pointer);
 begin
