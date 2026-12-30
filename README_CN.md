@@ -79,7 +79,6 @@ out\comp\MWQ.Coroutine.Compiler.exe -i compiler\tests\sample_loop_finally.coro.p
 - **`v1.4.0-phase1-complete` & `v1.4.1-phase1-demo-verified`：** 新增可选 Windows `adapters/MWQ.Coroutine.IOCP.pas`（`GetQueuedCompletionStatusEx` 批量收割、池化 `TCoroIocpOp`、`CancelIoEx`）、零分配 UTF-8 指针 JSON（`dsJsonFast`，协程比 `System.JSON` 快 157x）、无缓存磁盘 IOCP、命名管道 IOCP（单线程 `57.8x–72.4x`）、可选 `CrossSocket` TCP IOCP（FMX64 `2.16x`）、1280×900 布局适配及 FPC `default.mo` `fmShareDenyNone` 共享修复（`VCL32`/`FMX32`/`LAZ64` `17/17`，`VCL64`/`FMX64` 全可选宏 `20/20`，全部 `Failed=0`）。
 - **`v2.0.0-m6-compiler-mvp`：** 独立跨 Delphi/FPC 协程源码转换器首版（`compiler/MWQ.Coroutine.Compiler.dpr`），含纯零依赖词法/条件编译/AST 解析器、精确 `(line,col)` 诊断（`CORO000`–`CORO010`）、`@generated-by` 防覆盖、嵌套逆序 `try..finally`、`// @src` 位置注解、`--emit-line` 与独立 `-m` SourceMap，三端零警告零泄漏且与手写状态机等价。
 - **`v2.1.0-m6-control-flow`：** 补齐 `case`（单值/逗号/`a..b` 区间/`else`）、`for..to`/`for..downto`（单次求值带类型 `_ForEnd` 字段 + 防溢出 `Inc`/`Dec`）、`repeat..until`、`Break`、`Continue`、`Exit` 状态机降级（含 LIFO `try..finally` 展开与循环重入重置）及 `CORO013`/`CORO014` 诊断（7 项控制流 + 5 项回归 + 9 项负例三端零警告零泄漏通过）。
-- **暂缓：** M4 TradeHub 宿主试点保持暂缓，不影响 TradeHub、`MWQ_StockPack` 与 `MWQ_ThreadPool` 稳定运行。
 
 ## 文档索引
 
