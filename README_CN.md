@@ -87,3 +87,9 @@ out\comp\MWQ.Coroutine.Compiler.exe -i compiler\tests\sample_loop_finally.coro.p
 - [源码转换器使用指南（M6）](docs/MWQ_COROUTINE_COMPILER_GUIDE_CN.md)
 - [通用无栈协程库实施计划与验证记录](docs/MWQ_COROUTINE_IMPLEMENTATION_PLAN_CN.md)
 - [仓库开发约定](AGENTS_CN.md)
+
+## 开源协议
+
+本项目基于 [GNU General Public License v3.0](LICENSE) 发布。
+
+第三方二进制说明：`demo/examples/07_sqlite_bench/bin/` 内置的官方 SQLite 3.55.0 预编译 DLL 属于[公共领域（Public Domain）](https://sqlite.org/copyright.html)。

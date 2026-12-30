@@ -87,3 +87,9 @@ out\comp\MWQ.Coroutine.Compiler.exe -i compiler\tests\sample_loop_finally.coro.p
 - [Source translator usage guide (M6)](docs/MWQ_COROUTINE_COMPILER_GUIDE.md)
 - [Implementation plan and verification log](docs/MWQ_COROUTINE_IMPLEMENTATION_PLAN.md)
 - [Project conventions](AGENTS.md)
+
+## License
+
+This project is licensed under the [GNU General Public License v3.0](LICENSE).
+
+Third-party binary note: `demo/examples/07_sqlite_bench/bin/` bundles precompiled official SQLite 3.55.0 DLLs, which are dedicated to the [public domain](https://sqlite.org/copyright.html).
