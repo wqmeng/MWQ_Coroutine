@@ -1,0 +1,60 @@
+﻿<Project xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
+    <PropertyGroup>
+        <ProjectGuid>{566DB7B1-D505-4070-AE09-F29C54268364}</ProjectGuid>
+    </PropertyGroup>
+    <ItemGroup>
+        <Projects Include="MWQ_CoroutineCore.dproj">
+            <Dependencies/>
+        </Projects>
+        <Projects Include="MWQ_CoroutineAdapters.dproj">
+            <Dependencies/>
+        </Projects>
+        <Projects Include="MWQ.Coroutine.Design.dproj">
+            <Dependencies/>
+        </Projects>
+    </ItemGroup>
+    <ProjectExtensions>
+        <Borland.Personality>Default.Personality.12</Borland.Personality>
+        <Borland.ProjectType/>
+        <BorlandProject>
+            <Default.Personality/>
+        </BorlandProject>
+    </ProjectExtensions>
+    <Target Name="MWQ_CoroutineCore">
+        <MSBuild Projects="MWQ_CoroutineCore.dproj"/>
+    </Target>
+    <Target Name="MWQ_CoroutineCore:Clean">
+        <MSBuild Projects="MWQ_CoroutineCore.dproj" Targets="Clean"/>
+    </Target>
+    <Target Name="MWQ_CoroutineCore:Make">
+        <MSBuild Projects="MWQ_CoroutineCore.dproj" Targets="Make"/>
+    </Target>
+    <Target Name="MWQ_CoroutineAdapters">
+        <MSBuild Projects="MWQ_CoroutineAdapters.dproj"/>
+    </Target>
+    <Target Name="MWQ_CoroutineAdapters:Clean">
+        <MSBuild Projects="MWQ_CoroutineAdapters.dproj" Targets="Clean"/>
+    </Target>
+    <Target Name="MWQ_CoroutineAdapters:Make">
+        <MSBuild Projects="MWQ_CoroutineAdapters.dproj" Targets="Make"/>
+    </Target>
+    <Target Name="MWQ_Coroutine_Design">
+        <MSBuild Projects="MWQ.Coroutine.Design.dproj"/>
+    </Target>
+    <Target Name="MWQ_Coroutine_Design:Clean">
+        <MSBuild Projects="MWQ.Coroutine.Design.dproj" Targets="Clean"/>
+    </Target>
+    <Target Name="MWQ_Coroutine_Design:Make">
+        <MSBuild Projects="MWQ.Coroutine.Design.dproj" Targets="Make"/>
+    </Target>
+    <Target Name="Build">
+        <CallTarget Targets="MWQ_CoroutineCore;MWQ_CoroutineAdapters;MWQ_Coroutine_Design"/>
+    </Target>
+    <Target Name="Clean">
+        <CallTarget Targets="MWQ_CoroutineCore:Clean;MWQ_CoroutineAdapters:Clean;MWQ_Coroutine_Design:Clean"/>
+    </Target>
+    <Target Name="Make">
+        <CallTarget Targets="MWQ_CoroutineCore:Make;MWQ_CoroutineAdapters:Make;MWQ_Coroutine_Design:Make"/>
+    </Target>
+    <Import Project="$(BDS)\Bin\CodeGear.Group.Targets" Condition="Exists('$(BDS)\Bin\CodeGear.Group.Targets')"/>
+</Project>

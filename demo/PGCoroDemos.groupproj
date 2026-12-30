@@ -1,0 +1,156 @@
+﻿<Project xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
+    <PropertyGroup>
+        <ProjectGuid>{E101BD8B-8E82-445B-A1AC-D6B685814F4E}</ProjectGuid>
+    </PropertyGroup>
+    <ItemGroup>
+        <Projects Include="vcl\CoroStressVcl.dproj">
+            <Dependencies/>
+        </Projects>
+        <Projects Include="fmx\CoroStressFmx.dproj">
+            <Dependencies/>
+        </Projects>
+        <Projects Include="dsl\vcl\CoroDslVcl.dproj">
+            <Dependencies/>
+        </Projects>
+        <Projects Include="dsl\fmx\CoroDslFmx.dproj">
+            <Dependencies/>
+        </Projects>
+        <Projects Include="examples\01_config_reader\ConfigReader.dproj">
+            <Dependencies/>
+        </Projects>
+        <Projects Include="examples\02_batch_formula\BatchFormula.dproj">
+            <Dependencies/>
+        </Projects>
+        <Projects Include="examples\03_http_retry_cancel\HttpRetryDemo.dproj">
+            <Dependencies/>
+        </Projects>
+        <Projects Include="examples\04_http_to_sqlite\HttpSqliteDemo.dproj">
+            <Dependencies/>
+        </Projects>
+        <Projects Include="examples\05_batch_sort\BatchSort.dproj">
+            <Dependencies/>
+        </Projects>
+        <Projects Include="examples\06_batch_file_hash\FileHashDemo.dproj">
+            <Dependencies/>
+        </Projects>
+        <Projects Include="examples\07_sqlite_bench\SqliteBenchDemo.dproj">
+            <Dependencies/>
+        </Projects>
+    </ItemGroup>
+    <ProjectExtensions>
+        <Borland.Personality>Default.Personality.12</Borland.Personality>
+        <Borland.ProjectType/>
+        <BorlandProject>
+            <Default.Personality/>
+        </BorlandProject>
+    </ProjectExtensions>
+    <Target Name="CoroStressVcl">
+        <MSBuild Projects="vcl\CoroStressVcl.dproj"/>
+    </Target>
+    <Target Name="CoroStressVcl:Clean">
+        <MSBuild Projects="vcl\CoroStressVcl.dproj" Targets="Clean"/>
+    </Target>
+    <Target Name="CoroStressVcl:Make">
+        <MSBuild Projects="vcl\CoroStressVcl.dproj" Targets="Make"/>
+    </Target>
+    <Target Name="CoroStressFmx">
+        <MSBuild Projects="fmx\CoroStressFmx.dproj"/>
+    </Target>
+    <Target Name="CoroStressFmx:Clean">
+        <MSBuild Projects="fmx\CoroStressFmx.dproj" Targets="Clean"/>
+    </Target>
+    <Target Name="CoroStressFmx:Make">
+        <MSBuild Projects="fmx\CoroStressFmx.dproj" Targets="Make"/>
+    </Target>
+    <Target Name="CoroDslVcl">
+        <MSBuild Projects="dsl\vcl\CoroDslVcl.dproj"/>
+    </Target>
+    <Target Name="CoroDslVcl:Clean">
+        <MSBuild Projects="dsl\vcl\CoroDslVcl.dproj" Targets="Clean"/>
+    </Target>
+    <Target Name="CoroDslVcl:Make">
+        <MSBuild Projects="dsl\vcl\CoroDslVcl.dproj" Targets="Make"/>
+    </Target>
+    <Target Name="CoroDslFmx">
+        <MSBuild Projects="dsl\fmx\CoroDslFmx.dproj"/>
+    </Target>
+    <Target Name="CoroDslFmx:Clean">
+        <MSBuild Projects="dsl\fmx\CoroDslFmx.dproj" Targets="Clean"/>
+    </Target>
+    <Target Name="CoroDslFmx:Make">
+        <MSBuild Projects="dsl\fmx\CoroDslFmx.dproj" Targets="Make"/>
+    </Target>
+    <Target Name="ConfigReader">
+        <MSBuild Projects="examples\01_config_reader\ConfigReader.dproj"/>
+    </Target>
+    <Target Name="ConfigReader:Clean">
+        <MSBuild Projects="examples\01_config_reader\ConfigReader.dproj" Targets="Clean"/>
+    </Target>
+    <Target Name="ConfigReader:Make">
+        <MSBuild Projects="examples\01_config_reader\ConfigReader.dproj" Targets="Make"/>
+    </Target>
+    <Target Name="BatchFormula">
+        <MSBuild Projects="examples\02_batch_formula\BatchFormula.dproj"/>
+    </Target>
+    <Target Name="BatchFormula:Clean">
+        <MSBuild Projects="examples\02_batch_formula\BatchFormula.dproj" Targets="Clean"/>
+    </Target>
+    <Target Name="BatchFormula:Make">
+        <MSBuild Projects="examples\02_batch_formula\BatchFormula.dproj" Targets="Make"/>
+    </Target>
+    <Target Name="HttpRetryDemo">
+        <MSBuild Projects="examples\03_http_retry_cancel\HttpRetryDemo.dproj"/>
+    </Target>
+    <Target Name="HttpRetryDemo:Clean">
+        <MSBuild Projects="examples\03_http_retry_cancel\HttpRetryDemo.dproj" Targets="Clean"/>
+    </Target>
+    <Target Name="HttpRetryDemo:Make">
+        <MSBuild Projects="examples\03_http_retry_cancel\HttpRetryDemo.dproj" Targets="Make"/>
+    </Target>
+    <Target Name="HttpSqliteDemo">
+        <MSBuild Projects="examples\04_http_to_sqlite\HttpSqliteDemo.dproj"/>
+    </Target>
+    <Target Name="HttpSqliteDemo:Clean">
+        <MSBuild Projects="examples\04_http_to_sqlite\HttpSqliteDemo.dproj" Targets="Clean"/>
+    </Target>
+    <Target Name="HttpSqliteDemo:Make">
+        <MSBuild Projects="examples\04_http_to_sqlite\HttpSqliteDemo.dproj" Targets="Make"/>
+    </Target>
+    <Target Name="BatchSort">
+        <MSBuild Projects="examples\05_batch_sort\BatchSort.dproj"/>
+    </Target>
+    <Target Name="BatchSort:Clean">
+        <MSBuild Projects="examples\05_batch_sort\BatchSort.dproj" Targets="Clean"/>
+    </Target>
+    <Target Name="BatchSort:Make">
+        <MSBuild Projects="examples\05_batch_sort\BatchSort.dproj" Targets="Make"/>
+    </Target>
+    <Target Name="FileHashDemo">
+        <MSBuild Projects="examples\06_batch_file_hash\FileHashDemo.dproj"/>
+    </Target>
+    <Target Name="FileHashDemo:Clean">
+        <MSBuild Projects="examples\06_batch_file_hash\FileHashDemo.dproj" Targets="Clean"/>
+    </Target>
+    <Target Name="FileHashDemo:Make">
+        <MSBuild Projects="examples\06_batch_file_hash\FileHashDemo.dproj" Targets="Make"/>
+    </Target>
+    <Target Name="SqliteBenchDemo">
+        <MSBuild Projects="examples\07_sqlite_bench\SqliteBenchDemo.dproj"/>
+    </Target>
+    <Target Name="SqliteBenchDemo:Clean">
+        <MSBuild Projects="examples\07_sqlite_bench\SqliteBenchDemo.dproj" Targets="Clean"/>
+    </Target>
+    <Target Name="SqliteBenchDemo:Make">
+        <MSBuild Projects="examples\07_sqlite_bench\SqliteBenchDemo.dproj" Targets="Make"/>
+    </Target>
+    <Target Name="Build">
+        <CallTarget Targets="CoroStressVcl;CoroStressFmx;CoroDslVcl;CoroDslFmx;ConfigReader;BatchFormula;HttpRetryDemo;HttpSqliteDemo;BatchSort;FileHashDemo;SqliteBenchDemo"/>
+    </Target>
+    <Target Name="Clean">
+        <CallTarget Targets="CoroStressVcl:Clean;CoroStressFmx:Clean;CoroDslVcl:Clean;CoroDslFmx:Clean;ConfigReader:Clean;BatchFormula:Clean;HttpRetryDemo:Clean;HttpSqliteDemo:Clean;BatchSort:Clean;FileHashDemo:Clean;SqliteBenchDemo:Clean"/>
+    </Target>
+    <Target Name="Make">
+        <CallTarget Targets="CoroStressVcl:Make;CoroStressFmx:Make;CoroDslVcl:Make;CoroDslFmx:Make;ConfigReader:Make;BatchFormula:Make;HttpRetryDemo:Make;HttpSqliteDemo:Make;BatchSort:Make;FileHashDemo:Make;SqliteBenchDemo:Make"/>
+    </Target>
+    <Import Project="$(BDS)\Bin\CodeGear.Group.Targets" Condition="Exists('$(BDS)\Bin\CodeGear.Group.Targets')"/>
+</Project>
