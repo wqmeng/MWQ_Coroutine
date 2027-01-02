@@ -1,0 +1,43 @@
+min dpm client version: 1.0
+metadata:
+  id: MWQ.Coroutine
+  version: 2.2.0
+  description: Pure-RTL stackless coroutine runtime core for Delphi (state-machine scheduler, timers, events, futures, cancellation, inbox, and request helpers).
+  authors:
+    - wqmeng
+  projectUrl: https://github.com/wqmeng/MWQ_Coroutine
+  repositoryUrl: https://github.com/wqmeng/MWQ_Coroutine.git
+  repositoryType: git
+  repositoryBranch: main
+  repositoryCommit: 334fd94
+  license: GPL-3.0-only
+  copyright: wqmeng
+  readme: README.md
+  tags:
+    - coroutine
+    - async
+    - scheduler
+    - state-machine
+    - rtl
+targetPlatforms:
+  - compiler: 13.0
+    platforms: [Win32, Win64]
+    template: default
+templates:
+  - name: default
+    source:
+      - src: ./README_CN.md
+      - src: ./LICENSE
+      - src: ./src/*.pas
+        dest: src
+        exclude:
+          - "*.dcu"
+      - src: ./packages/delphi/MWQ_CoroutineCore.dpk
+        dest: packages/delphi
+      - src: ./packages/delphi/MWQ_CoroutineCore.dproj
+        dest: packages/delphi
+      - src: ./packages/delphi/MWQ_CoroutineCore.res
+        dest: packages/delphi
+    build:
+      - project: ./packages/delphi/MWQ_CoroutineCore.dproj
+        platforms: [Win32, Win64]
